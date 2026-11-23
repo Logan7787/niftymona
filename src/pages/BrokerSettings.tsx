@@ -63,8 +63,11 @@ export const BrokerSettings: React.FC<BrokerSettingsProps> = ({ activeProvider, 
 
   useEffect(() => {
     fetchStatus();
-    const unsub = brokerService.subscribe(() => {
+    const unsub = brokerService.subscribe((payload) => {
       fetchStatus();
+      if (payload.status === 'token_expired') {
+        setMsg(null);
+      }
     });
     const savedAngel = brokerService.getAngelOneCredentials();
     if (savedAngel) {
@@ -117,9 +120,39 @@ export const BrokerSettings: React.FC<BrokerSettingsProps> = ({ activeProvider, 
 
       const directToken = angelJwtToken.trim();
       const activeStoredJwt = stored?.jwtToken && !isJwtExpired(stored.jwtToken) ? stored.jwtToken : undefined;
-      const effectiveJwt = directToken || activeStoredJwt;
+      let effectiveJwt = directToken || activeStoredJwt;
       const pwd = angelPassword.trim() || stored?.password;
       const totp = angelTotp.trim() || (stored?.totp && !/^\d{6}$/.test(stored.totp.trim()) ? stored.totp : undefined);
+
+      // Auto-generate JWT if user provided a fresh 6-digit OTP and no active JWT exists
+      if (!effectiveJwt && pwd && totp && /^\d{6}$/.test(totp)) {
+        setAngelInlineMsg({
+          type: 'info',
+          text: 'Generating fresh Angel One JWT session token with your OTP...',
+          details: 'Contacting server...'
+        });
+        const genRes = await api.generateAngelOneJwt({
+          apiKey,
+          clientCode,
+          password: pwd,
+          totp,
+        });
+        if (genRes.success && genRes.jwtToken) {
+          effectiveJwt = genRes.jwtToken;
+          setAngelJwtToken(genRes.jwtToken);
+          setGeneratedJwtInfo({
+            jwt: genRes.jwtToken,
+            feedToken: genRes.feedToken,
+            time: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }),
+          });
+        } else {
+          setLoading(false);
+          const err = genRes.message || 'Failed to generate JWT token with the provided OTP/PIN.';
+          setMsg({ type: 'error', text: err });
+          setAngelInlineMsg({ type: 'error', text: 'OTP / PIN Authentication Failed', details: err });
+          return;
+        }
+      }
 
       // Validate that the user has provided an active session token or generated one
       if (!effectiveJwt) {
@@ -550,6 +583,28 @@ export const BrokerSettings: React.FC<BrokerSettingsProps> = ({ activeProvider, 
                       : 'border-terminal-700 focus:border-blue-500'
                   }`}
                 />
+                {/^\d{6}$/.test(angelTotp.trim()) && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      disabled={generatingJwt || cooldown > 0}
+                      onClick={handleGenerateJwtToken}
+                      className="w-full py-2.5 rounded-lg bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/25 cursor-pointer transition-all active:scale-[0.99] animate-pulse"
+                    >
+                      {generatingJwt ? (
+                        <>
+                          <RefreshCw className="h-4 w-4 animate-spin text-slate-950" />
+                          <span>Generating Live JWT Session Token...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Zap className="h-4 w-4 fill-slate-950 text-slate-950" />
+                          <span>⚡ Click Here to Activate Session for OTP ({angelTotp.trim()}) & Go Live!</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
                 <div className="mt-1.5 flex items-center justify-between text-[10px]">
                   <button
                     type="button"
