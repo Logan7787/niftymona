@@ -1,5 +1,10 @@
 import { defineConfig, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import path from 'path';
+import { fileURLToPath, pathToFileURL } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 function serverlessApiPlugin(): Plugin {
   return {
@@ -19,7 +24,8 @@ function serverlessApiPlugin(): Plugin {
             req.on('data', chunk => { body += chunk; });
             req.on('end', async () => {
               try {
-                const handler = (await import(modulePath)).default;
+                const absPath = path.resolve(__dirname, modulePath);
+                const handler = (await import(pathToFileURL(absPath).href)).default;
                 (req as any).body = body;
                 (res as any).status = function(code: number) { this.statusCode = code; return this; };
                 (res as any).json = function(data: any) {

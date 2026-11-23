@@ -987,16 +987,17 @@ class BrokerService {
       const exp = this.selectedExpiry || angelScripService.getNearestExpiry('NIFTY');
 
       // Collect ATM option tokens for all 4 indices to stream live quotes simultaneously
-      // Fetch ±7 strikes (15 strikes * 2 = 30 tokens) for NIFTY to ensure ALL visible strikes have 100% genuine live broker quotes
+      // Keep total tokens under Angel One's strict 50-token global limit across all exchanges
+      // Allocation: 4 indices (3 NSE + 1 BSE) + 18 Nifty (±4 strikes) + 10 BankNifty (±2 strikes) + 6 Midcap (±1 strike) + 6 Sensex (±1 strike) = 44 tokens (safe margin < 50)
       const bnfAtm = this.multiIndexSnapshots.get('BANKNIFTY')?.atmStrike || 61500;
       const snxAtm = this.multiIndexSnapshots.get('SENSEX')?.atmStrike || 81900;
       const midAtm = this.multiIndexSnapshots.get('MIDCPNIFTY')?.atmStrike || 14250;
       const nfyAtm = this.spotPrice || 25300;
 
-      const niftyTokens = angelScripService.getAtmTokensForIndex('NIFTY', nfyAtm, undefined, 7).tokens;
+      const niftyTokens = angelScripService.getAtmTokensForIndex('NIFTY', nfyAtm, undefined, 4).tokens;
       const bnfTokens = angelScripService.getAtmTokensForIndex('BANKNIFTY', bnfAtm, undefined, 2).tokens;
       const midTokens = angelScripService.getAtmTokensForIndex('MIDCPNIFTY', midAtm, undefined, 1).tokens;
-      const snxTokens = angelScripService.getAtmTokensForIndex('SENSEX', snxAtm, undefined, 2).tokens;
+      const snxTokens = angelScripService.getAtmTokensForIndex('SENSEX', snxAtm, undefined, 1).tokens;
 
       const nfoTokens = [...niftyTokens, ...bnfTokens, ...midTokens];
 
@@ -1031,13 +1032,13 @@ class BrokerService {
       // Handle serverless or broker-level error
       if (!res.data || res.data.success !== true) {
         if (res.data?.expired) {
-          if (creds.password && creds.totp) {
-            console.log('[AngelOne] Session expired, auto-renewing session...');
+          if (creds.password && creds.totp && !/^\d{6}$/.test(creds.totp.trim())) {
+            console.log('[AngelOne] Session expired, auto-renewing session with permanent TOTP key...');
             const renewed = await this.reloginAngelOne(creds);
             if (renewed) return;
           }
           this.connectionStatus = 'token_expired';
-          this.statusMessage = 'Angel One JWT session token expired. Please re-authenticate in Broker Settings.';
+          this.statusMessage = 'Angel One JWT session token expired. Please enter a fresh OTP in Broker Settings.';
           this.notifyListeners();
           return;
         }

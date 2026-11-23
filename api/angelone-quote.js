@@ -92,7 +92,8 @@ export default async function handler(req, res) {
     const d = quoteResult.data;
     if (d && typeof d === 'object') {
       const errCode = d.errorcode || d.errorCode || '';
-      const isExpired = errCode === 'AG8001' || errCode === 'AG8003' || String(d.message || '').toLowerCase().includes('token');
+      const msg = String(d.message || '').toLowerCase();
+      const isExpired = errCode === 'AG8001' || errCode === 'AG8002' || errCode === 'AG8003' || errCode === 'AB1004' || errCode === 'AB1010' || msg.includes('jwt token expired') || msg.includes('session expired') || msg.includes('session is invalid');
 
       return res.status(200).json({
         success: d.status === true || (Array.isArray(d.data?.fetched) && d.data.fetched.length > 0),
