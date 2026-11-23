@@ -36,7 +36,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
   onTradeClick,
   onNavigateToChain,
 }) => {
-  const [selectedFilter, setSelectedFilter] = useState<'ALL' | 'BUY_CE' | 'BUY_PE' | 'NEAR_ATM' | 'HIGH_CONFIDENCE' | 'WRITERS'>('ALL');
+  const [selectedFilter, setSelectedFilter] = useState<'ALL' | 'SAFE_ITM' | 'BUY_CE' | 'BUY_PE' | 'NEAR_ATM' | 'HIGH_CONFIDENCE' | 'WRITERS'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedPrediction, setSelectedPrediction] = useState<StrikePrediction | null>(null);
   const [showAlertsModal, setShowAlertsModal] = useState<boolean>(false);
@@ -92,6 +92,9 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
     }
 
     switch (selectedFilter) {
+      case 'SAFE_ITM':
+        list = list.filter(p => (p.moneyness === 'ITM' || p.moneyness === 'ATM') && (p.action === 'STRONG_BUY' || p.action === 'BUY'));
+        break;
       case 'BUY_CE':
         list = list.filter(p => p.optionType === 'CE' && (p.action === 'STRONG_BUY' || p.action === 'BUY'));
         break;
@@ -191,8 +194,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
         );
       case 'AVOID':
         return (
-          <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
-            AVOID
+          <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 flex items-center gap-1">
+            <ShieldAlert className="h-3 w-3" /> AVOID (OTM / RISK)
           </span>
         );
       default:
@@ -367,11 +370,62 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
       </div>
 
       {/* ========================================================================= */}
+      {/* PRO TRADER CAPITAL PROTECTION & ITM vs OTM DISCIPLINE BANNER              */}
+      {/* ========================================================================= */}
+      <div className="rounded-2xl border border-amber-500/40 bg-gradient-to-r from-amber-500/10 via-slate-900/40 to-blue-500/10 p-3.5 sm:p-4 text-xs shadow-lg">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pb-2.5 border-b border-amber-500/20">
+          <div className="flex items-center gap-2">
+            <span className="p-1.5 rounded-lg bg-amber-500/20 text-amber-500 font-bold flex items-center gap-1 text-[11px] uppercase tracking-wider">
+              <ShieldCheck className="h-4 w-4" /> Pro Option Trader Shield
+            </span>
+            <span className="font-extrabold text-slate-900 dark:text-white text-sm">
+              Golden Rule: Buy ITM / ATM Only — Never Buy OTM on Expiry Day!
+            </span>
+          </div>
+          <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 font-bold border border-rose-500/30">
+            ⚠️ OTM Traps Retail Buyers
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
+          <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1">
+            <div className="flex items-center justify-between font-extrabold text-emerald-600 dark:text-emerald-400 text-xs">
+              <span>🟢 ITM (In The Money)</span>
+              <span className="text-[10px] bg-emerald-500/20 px-1.5 py-0.5 rounded font-bold">HIGH WIN RATE</span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+              Has <strong>Real Intrinsic Value</strong> & Delta 0.65–0.85. Resistant to time decay. If Nifty moves 50 pts, ITM moves 35–45 pts. <strong>Always buy ITM for steady profits.</strong>
+            </p>
+          </div>
+
+          <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/30 space-y-1">
+            <div className="flex items-center justify-between font-extrabold text-blue-600 dark:text-blue-400 text-xs">
+              <span>🟡 ATM (At The Money)</span>
+              <span className="text-[10px] bg-blue-500/20 px-1.5 py-0.5 rounded font-bold">BALANCED</span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+              Strike nearest spot price (Delta ~0.50). High liquidity and immediate responsiveness. Best for quick momentum scalping (exit within 30 mins).
+            </p>
+          </div>
+
+          <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 space-y-1">
+            <div className="flex items-center justify-between font-extrabold text-rose-600 dark:text-rose-400 text-xs">
+              <span>🔴 OTM (Out of The Money)</span>
+              <span className="text-[10px] bg-rose-500/20 px-1.5 py-0.5 rounded font-bold">ZERO INTRINSIC</span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+              100% pure time decay. <strong>On Expiry Day, OTM options decay to ₹0.00!</strong> Never buy OTM just because it is cheap. OTM is only for Option Sellers (Writers).
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* ========================================================================= */}
       {/* 2. TOP AUTOMATED PICKS (WITH ENTRY & EXIT PREDICTED TIMINGS)               */}
       {/* ========================================================================= */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {/* TOP CALL PICK */}
-        {summary.topCallPick && (
+        {summary.topCallPick ? (
           <div className="rounded-xl border border-emerald-500/40 bg-gradient-to-b from-emerald-500/10 to-transparent p-4 shadow-lg space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-extrabold tracking-wider uppercase text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
@@ -389,7 +443,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2">
                 <span>Entry: <strong className="text-slate-900 dark:text-white">₹{summary.topCallPick.entryPrice.toFixed(2)}</strong></span>
                 <span>•</span>
-                <span>{summary.topCallPick.moneyness}</span>
+                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-bold">{summary.topCallPick.moneyness}</span>
                 <span>•</span>
                 <span>Delta: {summary.topCallPick.delta}</span>
               </div>
@@ -459,10 +513,32 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               </button>
             </div>
           </div>
+        ) : (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 dark:bg-amber-950/20 p-4 shadow-lg flex flex-col justify-between space-y-3">
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-extrabold tracking-wider uppercase text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                  <ShieldAlert className="h-4 w-4" /> CALL BUYING LOCKED
+                </span>
+                <span className="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-500 font-bold">
+                  Capital Protection
+                </span>
+              </div>
+              <div className="text-sm font-bold text-slate-800 dark:text-slate-200 mt-2">
+                No Safe Call Buy Setup
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                Market is in an intraday downtrend. Call buying is strictly restricted to prevent buying falling or dying OTM calls. Trade Puts (PE) or hold cash.
+              </p>
+            </div>
+            <div className="p-2 rounded bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-300 font-semibold">
+              Rule: Never buy Calls against a falling index!
+            </div>
+          </div>
         )}
 
         {/* TOP PUT PICK */}
-        {summary.topPutPick && (
+        {summary.topPutPick ? (
           <div className="rounded-xl border border-rose-500/40 bg-gradient-to-b from-rose-500/10 to-transparent p-4 shadow-lg space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-extrabold tracking-wider uppercase text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
@@ -480,7 +556,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2">
                 <span>Entry: <strong className="text-slate-900 dark:text-white">₹{summary.topPutPick.entryPrice.toFixed(2)}</strong></span>
                 <span>•</span>
-                <span>{summary.topPutPick.moneyness}</span>
+                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-bold">{summary.topPutPick.moneyness}</span>
                 <span>•</span>
                 <span>Delta: {summary.topPutPick.delta}</span>
               </div>
@@ -548,6 +624,28 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                 <Zap className="h-3.5 w-3.5" />
                 <span>Trade Put</span>
               </button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 dark:bg-emerald-950/20 p-4 shadow-lg flex flex-col justify-between space-y-3">
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-extrabold tracking-wider uppercase text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                  <ShieldAlert className="h-4 w-4" /> PUT BUYING LOCKED
+                </span>
+                <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-500 font-bold">
+                  Capital Protection
+                </span>
+              </div>
+              <div className="text-sm font-bold text-slate-800 dark:text-slate-200 mt-2">
+                No Safe Put Buy Setup
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+                Market is in an upward trend. Put buying is restricted to prevent fighting against bullish momentum.
+              </p>
+            </div>
+            <div className="p-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold">
+              Rule: Never buy Puts against a rising index!
             </div>
           </div>
         )}
@@ -636,11 +734,12 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: 'ALL', label: 'All Strikes' },
-              { id: 'BUY_CE', label: 'Buy Calls Only (CE)' },
-              { id: 'BUY_PE', label: 'Buy Puts Only (PE)' },
+              { id: 'SAFE_ITM', label: '🟢 Buy Safe ITM Only (Recommended)' },
+              { id: 'BUY_CE', label: 'Buy Calls (CE)' },
+              { id: 'BUY_PE', label: 'Buy Puts (PE)' },
               { id: 'NEAR_ATM', label: 'ATM & Near (±150)' },
               { id: 'HIGH_CONFIDENCE', label: 'High Win Rate (≥70%)' },
-              { id: 'WRITERS', label: 'Option Writers' },
+              { id: 'WRITERS', label: 'Option Writers (Sellers)' },
             ].map((f) => (
               <button
                 key={f.id}
@@ -715,7 +814,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                   >
                     {/* Contract Symbol */}
                     <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${isCall
                             ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                             : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
@@ -726,11 +825,22 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                           {pred.strike}
                         </span>
                         {isAtm && (
-                          <span className="px-1 py-0.2 rounded bg-amber-400 text-black text-[9px] font-extrabold uppercase">
+                          <span className="px-1.5 py-0.5 rounded bg-blue-500 text-white text-[9px] font-extrabold uppercase">
                             ATM
                           </span>
                         )}
-                        <span className="text-[10px] text-slate-400">({pred.moneyness})</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                          pred.moneyness === 'ITM'
+                            ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                            : pred.moneyness === 'ATM'
+                            ? 'bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/30'
+                            : 'bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30'
+                        }`}>
+                          {pred.moneyness}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-semibold">
+                          Δ {pred.delta}
+                        </span>
                       </div>
                     </td>
 
