@@ -226,27 +226,160 @@ export class IndicatorService {
     return Number((100 - (100 / (1 + rs))).toFixed(2));
   }
 
+  private static getIstDateKey(ts: string, epochSec: number): string {
+    try {
+      const d = ts ? new Date(ts) : new Date(epochSec * 1000);
+      if (!isNaN(d.getTime())) {
+        // Shift UTC by +5:30 to group candles into IST trading sessions
+        const ist = new Date(d.getTime() + 5.5 * 3600 * 1000);
+        return ist.toISOString().slice(0, 10);
+      }
+    } catch {}
+    return '';
+  }
+
+  public static getSessionCandles(candles: Candle[]): Candle[] {
+    if (candles.length === 0) return [];
+    const last = candles[candles.length - 1];
+    const latestDay = this.getIstDateKey(last.timestamp, last.time);
+    if (!latestDay) return candles;
+    const session = candles.filter((c) => this.getIstDateKey(c.timestamp, c.time) === latestDay);
+    return session.length > 0 ? session : candles;
+  }
+
   public static calculateVWAP(candles: Candle[]): number {
     if (candles.length === 0) return 0;
+    const sessionCandles = this.getSessionCandles(candles);
     let cumVolPrice = 0;
     let cumVol = 0;
-    for (const c of candles) {
+    for (const c of sessionCandles) {
       const tp = (c.high + c.low + c.close) / 3;
-      const vol = c.volume || 1;
+      const vol = c.volume > 0 ? c.volume : 1;
       cumVolPrice += tp * vol;
       cumVol += vol;
     }
-    return cumVol > 0 ? Number((cumVolPrice / cumVol).toFixed(2)) : candles[candles.length - 1].close;
+    return cumVol > 0 ? Number((cumVolPrice / cumVol).toFixed(2)) : sessionCandles[sessionCandles.length - 1].close;
   }
 
   public static calculateMACD(closes: number[]): { macdLine: number; signalLine: number; histogram: number } {
     if (closes.length < 26) return { macdLine: 0, signalLine: 0, histogram: 0 };
-    const ema12 = this.calculateEMA(closes, 12);
-    const ema26 = this.calculateEMA(closes, 26);
-    const macdLine = Number((ema12 - ema26).toFixed(2));
-    const signalLine = Number((macdLine * 0.2 + 0.8 * macdLine).toFixed(2));
-    const histogram = Number((macdLine - signalLine).toFixed(2));
-    return { macdLine, signalLine, histogram };
+    const k12 = 2 / 13;
+    const k26 = 2 / 27;
+    const k9 = 2 / 10;
+
+    let ema12 = closes[0];
+    let ema26 = closes[0];
+    const macdSeries: number[] = [];
+
+    for (let i = 0; i < closes.length; i++) {
+      const price = closes[i];
+      if (i > 0) {
+        ema12 = price * k12 + ema12 * (1 - k12);
+        ema26 = price * k26 + ema26 * (1 - k26);
+      }
+      if (i >= 25) {
+        macdSeries.push(ema12 - ema26);
+      }
+    }
+
+    if (macdSeries.length === 0) return { macdLine: 0, signalLine: 0, histogram: 0 };
+    let signal = macdSeries[0];
+    for (let i = 1; i < macdSeries.length; i++) {
+      signal = macdSeries[i] * k9 + signal * (1 - k9);
+    }
+
+    const macdLine = macdSeries[macdSeries.length - 1];
+    const histogram = macdLine - signal;
+    return {
+      macdLine: Number(macdLine.toFixed(2)),
+      signalLine: Number(signal.toFixed(2)),
+      histogram: Number(histogram.toFixed(2)),
+    };
+  }
+
+  private static normCdf(x: number): number {
+    const t = 1 / (1 + 0.2316419 * Math.abs(x));
+    const d = 0.3989423 * Math.exp((-x * x) / 2);
+    const prob = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+    return x > 0 ? 1 - prob : prob;
+  }
+
+  private static normPdf(x: number): number {
+    return 0.3989422804014327 * Math.exp(-0.5 * x * x);
+  }
+
+  /**
+   * Computes Black-Scholes IV (from live LTP if valid) and Delta/Theta/Gamma/Vega.
+   */
+  public static calculateOptionGreeks(params: {
+    spot: number;
+    strike: number;
+    expiry: string;
+    ltp: number;
+    optionType: OptionType;
+    fallbackIvPercent?: number;
+  }): { iv: number; delta: number; theta: number; gamma: number; vega: number } {
+    const { spot, strike, expiry, ltp, optionType, fallbackIvPercent = 13.8 } = params;
+    const nowMs = Date.now();
+    // Expiry close is 15:30 IST (10:00 UTC)
+    let expMs = nowMs + 3 * 24 * 3600 * 1000;
+    if (expiry) {
+      const parsed = Date.parse(`${expiry}T10:00:00.000Z`);
+      if (!isNaN(parsed)) expMs = parsed;
+    }
+    const minYearFraction = 1 / (365 * 24); // >= 1 hour remaining to avoid division by 0
+    const T = Math.max(minYearFraction, (expMs - nowMs) / (365 * 24 * 3600 * 1000));
+    const r = 0.07; // India 91d T-bill risk-free proxy
+    const sqrtT = Math.sqrt(T);
+
+    const bsPrice = (sigma: number) => {
+      const d1 = (Math.log(spot / strike) + (r + 0.5 * sigma * sigma) * T) / (sigma * sqrtT);
+      const d2 = d1 - sigma * sqrtT;
+      const discK = strike * Math.exp(-r * T);
+      return optionType === 'CE'
+        ? spot * this.normCdf(d1) - discK * this.normCdf(d2)
+        : discK * this.normCdf(-d2) - spot * this.normCdf(-d1);
+    };
+
+    const intrinsic = optionType === 'CE' ? Math.max(0, spot - strike) : Math.max(0, strike - spot);
+    let sigma = Math.max(0.05, Math.min(1.2, fallbackIvPercent / 100));
+
+    // Bisection IV solver when LTP has meaningful time value
+    if (ltp > intrinsic + 0.5 && spot > 0 && strike > 0) {
+      let low = 0.04;
+      let high = 1.20;
+      const lowPrice = bsPrice(low);
+      const highPrice = bsPrice(high);
+      if (ltp >= lowPrice && ltp <= highPrice) {
+        for (let iter = 0; iter < 18; iter++) {
+          const mid = 0.5 * (low + high);
+          const p = bsPrice(mid);
+          if (p > ltp) high = mid;
+          else low = mid;
+        }
+        sigma = 0.5 * (low + high);
+      }
+    }
+
+    const d1 = (Math.log(spot / strike) + (r + 0.5 * sigma * sigma) * T) / (sigma * sqrtT);
+    const d2 = d1 - sigma * sqrtT;
+    const pdfD1 = this.normPdf(d1);
+
+    const delta = optionType === 'CE' ? this.normCdf(d1) : this.normCdf(d1) - 1;
+    const gamma = pdfD1 / (spot * sigma * sqrtT);
+    const vega = (spot * pdfD1 * sqrtT) / 100; // per 1% IV change
+    const thetaAnnual = optionType === 'CE'
+      ? -(spot * pdfD1 * sigma) / (2 * sqrtT) - r * strike * Math.exp(-r * T) * this.normCdf(d2)
+      : -(spot * pdfD1 * sigma) / (2 * sqrtT) + r * strike * Math.exp(-r * T) * this.normCdf(-d2);
+    const thetaPerDay = thetaAnnual / 365;
+
+    return {
+      iv: Number((sigma * 100).toFixed(1)),
+      delta: Number(delta.toFixed(3)),
+      theta: Number(thetaPerDay.toFixed(2)),
+      gamma: Number(gamma.toFixed(5)),
+      vega: Number(vega.toFixed(2)),
+    };
   }
 
   public static calculateATR(candles: Candle[], period: number = 14): number {
@@ -278,8 +411,14 @@ export class IndicatorService {
     symbol: string = 'NIFTY 50'
   ): TechnicalIndicatorData {
     const closes = candles.map(c => c.close);
+    const sessionCandles = this.getSessionCandles(candles);
     const last = candles[candles.length - 1] || { close: prevClose, high: prevClose, low: prevClose };
-    const first = candles[0] || last;
+    const sessionHigh = sessionCandles.length > 0 ? Math.max(...sessionCandles.map(c => c.high)) : last.high;
+    const sessionLow = sessionCandles.length > 0 ? Math.min(...sessionCandles.map(c => c.low)) : last.low;
+    const openingSlice = sessionCandles.slice(0, 3);
+    const openingHigh = openingSlice.length > 0 ? Math.max(...openingSlice.map(c => c.high)) : last.high;
+    const openingLow = openingSlice.length > 0 ? Math.min(...openingSlice.map(c => c.low)) : last.low;
+
     const ema9 = this.calculateEMA(closes, 9);
     const ema20 = this.calculateEMA(closes, 20);
     const ema50 = this.calculateEMA(closes, 50);
@@ -287,7 +426,7 @@ export class IndicatorService {
     const rsi14 = this.calculateRSI(closes, 14);
     const macd = this.calculateMACD(closes);
     const atr14 = this.calculateATR(candles, 14);
-    const pivots = this.calculatePivots(last.high, last.low, last.close);
+    const pivots = this.calculatePivots(sessionHigh, sessionLow, last.close);
 
     return {
       timeframe,
@@ -303,12 +442,12 @@ export class IndicatorService {
         histogram: macd.histogram,
       },
       atr14,
-      dayHigh: last.high,
-      dayLow: last.low,
+      dayHigh: sessionHigh,
+      dayLow: sessionLow,
       prevClose,
       openingRange: {
-        high: first.high,
-        low: first.low,
+        high: openingHigh,
+        low: openingLow,
       },
       support: pivots.s1,
       resistance: pivots.r1,
@@ -389,6 +528,8 @@ export class SignalService {
     const recType = direction === 'BULLISH_BIAS' ? 'CE' : direction === 'BEARISH_BIAS' ? 'PE' : 'CE';
     const recStrike = input.atmStrike;
     const suggestedContract = `NIFTY ${recStrike} ${recType}`;
+    const atmRow = input.chain.rows.find(r => r.strike === recStrike);
+    const liveAtmLtp = (recType === 'CE' ? atmRow?.ce?.ltp : atmRow?.pe?.ltp) || 110.5;
     const sl = Number((price * (direction === 'BULLISH_BIAS' ? 0.995 : 1.005)).toFixed(2));
     const target = Number((price * (direction === 'BULLISH_BIAS' ? 1.012 : 0.988)).toFixed(2));
 
@@ -400,7 +541,7 @@ export class SignalService {
       atmStrike: recStrike,
       expiry: input.expiry,
       suggestedContract,
-      contractLtp: 110.50,
+      contractLtp: liveAtmLtp,
       targetPrice: target,
       stopLossPrice: sl,
       riskRewardRatio: '1:2.4',
@@ -465,15 +606,22 @@ export class PaperTradingService {
 
   public getAccount(): PaperAccountSummary {
     let totalInvested = 0;
-    let currentPortfolioValue = 0;
+    let openPositionEquity = 0;
     let totalUnrealizedPnl = 0;
 
     for (const pos of this.openPositions) {
       const cost = pos.entryPrice * pos.totalQuantity;
-      const currentVal = pos.currentLtp * pos.totalQuantity;
+      const isSell = pos.action === 'SELL';
+      const pnl = isSell
+        ? (pos.entryPrice - pos.currentLtp) * pos.totalQuantity
+        : (pos.currentLtp - pos.entryPrice) * pos.totalQuantity;
+      const posValue = isSell
+        ? cost + pnl
+        : pos.currentLtp * pos.totalQuantity;
+
       totalInvested += cost;
-      currentPortfolioValue += currentVal;
-      totalUnrealizedPnl += (pos.currentLtp - pos.entryPrice) * pos.totalQuantity;
+      openPositionEquity += posValue;
+      totalUnrealizedPnl += pnl;
     }
 
     const totalRealizedPnl = this.tradeHistory.reduce((acc, t) => acc + (t.realizedPnl || 0), 0);
@@ -482,11 +630,31 @@ export class PaperTradingService {
     const totalTrades = this.tradeHistory.length;
     const winRatePercent = totalTrades > 0 ? Number(((winningTrades / totalTrades) * 100).toFixed(1)) : 0;
 
+    // Total account portfolio value = Available Cash + Current Mark-to-Market Open Equity
+    const totalPortfolioValue = this.currentCash + openPositionEquity;
+
+    // Real max drawdown from equity curve
+    let peakEquity = this.startingCapital;
+    let runningEquity = this.startingCapital;
+    let maxDd = 0;
+    for (const trade of this.tradeHistory) {
+      runningEquity += trade.realizedPnl || 0;
+      if (runningEquity > peakEquity) peakEquity = runningEquity;
+      if (peakEquity > 0) {
+        const dd = ((peakEquity - runningEquity) / peakEquity) * 100;
+        if (dd > maxDd) maxDd = dd;
+      }
+    }
+    if (peakEquity > 0 && totalPortfolioValue < peakEquity) {
+      const openDd = ((peakEquity - totalPortfolioValue) / peakEquity) * 100;
+      if (openDd > maxDd) maxDd = openDd;
+    }
+
     return {
       startingCapital: this.startingCapital,
       currentCash: Number(this.currentCash.toFixed(2)),
       totalInvested: Number(totalInvested.toFixed(2)),
-      currentPortfolioValue: Number(currentPortfolioValue.toFixed(2)),
+      currentPortfolioValue: Number(totalPortfolioValue.toFixed(2)),
       totalRealizedPnl: Number(totalRealizedPnl.toFixed(2)),
       totalUnrealizedPnl: Number(totalUnrealizedPnl.toFixed(2)),
       netPnl: Number((totalRealizedPnl + totalUnrealizedPnl).toFixed(2)),
@@ -494,7 +662,7 @@ export class PaperTradingService {
       winningTrades,
       losingTrades,
       winRatePercent,
-      maxDrawdownPercent: 3.2,
+      maxDrawdownPercent: Number(maxDd.toFixed(1)),
       brokeragePerOrder: 20,
       openPositions: this.openPositions,
       tradeHistory: this.tradeHistory.slice(-20),
@@ -502,32 +670,51 @@ export class PaperTradingService {
   }
 
   public placeOrder(order: any): { success: boolean; message: string; position?: PaperTradeOrder } {
-    const lotSize = order.lotSize || 65; // 1 lot = 65 nos (NSE standard)
-    const numLots = order.numLots || 1;
-    const totalQuantity = order.totalQuantity || lotSize * numLots;
-    const cost = order.entryPrice * totalQuantity;
+    const lotSize = Number(order.lotSize) || 65; // 1 lot = 65 nos (NSE standard)
+    const numLots = Number(order.numLots) || 1;
+    const totalQuantity = Number(order.totalQuantity) || lotSize * numLots;
+    const entryPrice = Number(order.entryPrice);
+    const strikePrice = Number(order.strikePrice);
+    const action: 'BUY' | 'SELL' = order.action === 'SELL' ? 'SELL' : 'BUY';
 
-    if (cost > this.currentCash) {
-      return { success: false, message: `Insufficient cash: requires ₹${cost.toFixed(2)}, available ₹${this.currentCash.toFixed(2)}` };
+    if (!entryPrice || isNaN(entryPrice) || entryPrice <= 0) {
+      return { success: false, message: 'Entry premium must be greater than ₹0' };
+    }
+    if (!strikePrice || isNaN(strikePrice) || strikePrice <= 0) {
+      return { success: false, message: 'Please enter a valid strike price' };
+    }
+    if (totalQuantity <= 0) {
+      return { success: false, message: 'Quantity must be greater than 0' };
     }
 
+    const requiredMargin = entryPrice * totalQuantity;
+    const totalDebit = requiredMargin + 20;
+
+    if (totalDebit > this.currentCash) {
+      return {
+        success: false,
+        message: `Insufficient cash: requires ₹${totalDebit.toFixed(2)} (incl. ₹20 brokerage), available ₹${this.currentCash.toFixed(2)}`
+      };
+    }
+
+    const optType = order.optionType === 'PE' ? 'PE' : 'CE';
     const orderObj: PaperTradeOrder = {
-      id: `ord_${Date.now()}`,
+      id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       userId: 'active-user',
-      tradingSymbol: order.tradingSymbol || `NIFTY ${order.strikePrice} ${order.optionType}`,
-      instrumentKey: order.instrumentKey || `NIFTY_${order.strikePrice}_${order.optionType}`,
-      strikePrice: order.strikePrice,
-      optionType: order.optionType,
+      tradingSymbol: order.tradingSymbol || `NIFTY ${strikePrice} ${optType}`,
+      instrumentKey: order.instrumentKey || `NIFTY_${strikePrice}_${optType}`,
+      strikePrice,
+      optionType: optType,
       expiry: order.expiry,
       lotSize,
       numLots,
       totalQuantity,
-      action: order.action || 'BUY',
+      action,
       orderStatus: 'FILLED',
-      entryPrice: order.entryPrice,
-      currentLtp: order.entryPrice,
-      stopLoss: order.stopLoss,
-      target: order.target,
+      entryPrice,
+      currentLtp: entryPrice,
+      stopLoss: order.stopLoss ? Number(order.stopLoss) : undefined,
+      target: order.target ? Number(order.target) : undefined,
       realizedPnl: 0,
       unrealizedPnl: 0,
       brokeragePaid: 20,
@@ -535,10 +722,10 @@ export class PaperTradingService {
       notes: order.notes,
     };
 
-    this.currentCash -= (cost + 20);
+    this.currentCash = Number((this.currentCash - totalDebit).toFixed(2));
     this.openPositions.push(orderObj);
     this.saveState();
-    return { success: true, message: `Executed paper order for ${orderObj.tradingSymbol} (${totalQuantity} qty)`, position: orderObj };
+    return { success: true, message: `Executed ${action} paper order for ${orderObj.tradingSymbol} (${totalQuantity} qty)`, position: orderObj };
   }
 
   public closePosition(positionId: string, currentMarketPrice?: number): { success: boolean; message: string } {
@@ -546,34 +733,62 @@ export class PaperTradingService {
     if (idx === -1) return { success: false, message: 'Position not found' };
 
     const pos = this.openPositions[idx];
-    const exitPrice = currentMarketPrice || pos.currentLtp;
-    const pnl = (exitPrice - pos.entryPrice) * pos.totalQuantity - 20;
+    const exitPrice = (currentMarketPrice && currentMarketPrice > 0) ? currentMarketPrice : pos.currentLtp;
+    const isSell = pos.action === 'SELL';
+    const grossPnl = isSell
+      ? (pos.entryPrice - exitPrice) * pos.totalQuantity
+      : (exitPrice - pos.entryPrice) * pos.totalQuantity;
+    const pnl = grossPnl - 20;
 
-    this.currentCash += (exitPrice * pos.totalQuantity - 20);
+    // Return blocked margin/cost + net P&L
+    const cashReturn = isSell
+      ? (pos.entryPrice * pos.totalQuantity) + pnl
+      : (exitPrice * pos.totalQuantity) - 20;
+
+    this.currentCash = Number(Math.max(0, this.currentCash + cashReturn).toFixed(2));
+    pos.currentLtp = exitPrice;
     pos.exitPrice = exitPrice;
     pos.exitTime = new Date().toISOString();
     pos.realizedPnl = Number(pnl.toFixed(2));
+    pos.unrealizedPnl = 0;
     pos.orderStatus = 'CLOSED';
 
     this.tradeHistory.push(pos);
     this.openPositions.splice(idx, 1);
     this.saveState();
-    return { success: true, message: `Closed ${pos.tradingSymbol} at ₹${exitPrice} (P&L: ₹${pnl.toFixed(2)})` };
+    return { success: true, message: `Closed ${pos.tradingSymbol} (${pos.action}) at ₹${exitPrice.toFixed(2)} (Net P&L: ${pnl >= 0 ? '+' : ''}₹${pnl.toFixed(2)})` };
   }
 
   public updateMarkToMarket(ltpMap: Map<string, number>): void {
     let changed = false;
-    for (const pos of this.openPositions) {
-      const ltp = ltpMap.get(pos.instrumentKey) || ltpMap.get(pos.tradingSymbol);
-      if (ltp && ltp > 0) {
-        pos.currentLtp = ltp;
-        pos.unrealizedPnl = Number(((ltp - pos.entryPrice) * pos.totalQuantity).toFixed(2));
-        changed = true;
+    // Snapshot array so closing on SL/Target doesn't skip positions during iteration
+    for (const pos of [...this.openPositions]) {
+      const normalizedKey = `NIFTY_${pos.strikePrice}_${pos.optionType}`;
+      const normalizedSym = `NIFTY ${pos.strikePrice} ${pos.optionType}`;
+      const ltp =
+        ltpMap.get(pos.instrumentKey) ||
+        ltpMap.get(pos.tradingSymbol) ||
+        ltpMap.get(normalizedKey) ||
+        ltpMap.get(normalizedSym);
 
-        if (pos.stopLoss && ltp <= pos.stopLoss) {
+      if (ltp && ltp > 0) {
+        const isSell = pos.action === 'SELL';
+        const pnl = isSell
+          ? (pos.entryPrice - ltp) * pos.totalQuantity
+          : (ltp - pos.entryPrice) * pos.totalQuantity;
+
+        if (pos.currentLtp !== ltp || pos.unrealizedPnl !== Number(pnl.toFixed(2))) {
+          pos.currentLtp = ltp;
+          pos.unrealizedPnl = Number(pnl.toFixed(2));
+          changed = true;
+        }
+
+        const slHit = pos.stopLoss && pos.stopLoss > 0 && (isSell ? ltp >= pos.stopLoss : ltp <= pos.stopLoss);
+        const targetHit = pos.target && pos.target > 0 && (isSell ? ltp <= pos.target : ltp >= pos.target);
+
+        if (slHit || targetHit) {
           this.closePosition(pos.id, ltp);
-        } else if (pos.target && ltp >= pos.target) {
-          this.closePosition(pos.id, ltp);
+          changed = true;
         }
       }
     }

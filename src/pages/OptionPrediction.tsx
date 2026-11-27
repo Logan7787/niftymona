@@ -60,7 +60,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
     });
   }, []);
 
-  // Real-time tick evaluation across all active alerts
+  // Real-time tick & spot reversal evaluation across all active alerts
   useEffect(() => {
     if (!optionChain?.rows) return;
     for (const row of optionChain.rows) {
@@ -71,7 +71,15 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
         alertManager.evaluateTick(row.strike, 'PE', row.pe.ltp);
       }
     }
-  }, [optionChain]);
+    if (underlying?.spotPrice) {
+      alertManager.evaluateSpotReversal({
+        spotPrice: underlying.spotPrice,
+        vwap: indicators?.vwap ?? null,
+        ema9: indicators?.ema9 ?? null,
+        macdHist: indicators?.macd?.histogram ?? null,
+      });
+    }
+  }, [optionChain, underlying, indicators]);
 
   // Generate predictions dynamically from real-time option chain & indicators
   const { predictions, summary } = useMemo(() => {
@@ -105,7 +113,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
         list = list.filter(p => Math.abs(p.strike - atmStrike) <= 150);
         break;
       case 'HIGH_CONFIDENCE':
-        list = list.filter(p => p.confidenceScore >= 70);
+        list = list.filter(p => p.confluencePassed >= 5 && p.confidenceScore >= 62);
         break;
       case 'WRITERS':
         list = list.filter(p => p.action === 'SELL_WRITE');
@@ -144,6 +152,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
         target1: pred.target1,
         target2: pred.target2,
         stopLoss: pred.stopLoss,
+        spotInvalidation: pred.spotInvalidation,
         maxHoldMinutes: pred.maxHoldingMinutes,
       });
     }
@@ -230,16 +239,16 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
       {lastToast && (
         <div className="fixed top-16 right-4 z-50 max-w-md w-full animate-bounce shadow-2xl">
           <div className={`p-4 rounded-2xl border-2 shadow-2xl flex items-start gap-3.5 transition-all ${lastToast.type === 'success'
-              ? 'bg-white dark:bg-slate-900 border-emerald-500 shadow-emerald-500/20'
-              : lastToast.type === 'warning'
-                ? 'bg-white dark:bg-slate-900 border-rose-500 shadow-rose-500/20'
-                : 'bg-white dark:bg-slate-900 border-blue-500 dark:border-blue-400 shadow-blue-500/20'
+            ? 'bg-white dark:bg-slate-900 border-emerald-500 shadow-emerald-500/20'
+            : lastToast.type === 'warning'
+              ? 'bg-white dark:bg-slate-900 border-rose-500 shadow-rose-500/20'
+              : 'bg-white dark:bg-slate-900 border-blue-500 dark:border-blue-400 shadow-blue-500/20'
             }`}>
             <div className={`p-2.5 rounded-xl shrink-0 ${lastToast.type === 'success'
-                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                : lastToast.type === 'warning'
-                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                  : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+              : lastToast.type === 'warning'
+                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
               }`}>
               <BellRing className="h-5 w-5 animate-pulse" />
             </div>
@@ -275,10 +284,10 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <div>
                 <h1 className="text-base sm:text-xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                   <span>NIFTY 50 Real-Time Option Predictions</span>
-                  <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[10px] font-bold">LIVE AI</span>
+                  <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[10px] font-bold">ATR + VWAP SHIELD</span>
                 </h1>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Algorithmic buy/sell targets, win probabilities, entry/exit timing predictions, and real-time alerts
+                  7-point confluence scoring, intraday reversal locks, OI walls, and ATR-sized targets
                 </p>
               </div>
             </div>
@@ -290,8 +299,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
             <button
               onClick={() => setShowAlertsModal(true)}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${activeAlerts.length > 0
-                  ? 'bg-amber-500/15 text-amber-500 border-amber-500/40 shadow-sm shadow-amber-500/20'
-                  : 'bg-slate-100 dark:bg-terminal-850 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-terminal-700'
+                ? 'bg-amber-500/15 text-amber-500 border-amber-500/40 shadow-sm shadow-amber-500/20'
+                : 'bg-slate-100 dark:bg-terminal-850 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-terminal-700'
                 }`}
             >
               <BellRing className={`h-4 w-4 ${activeAlerts.length > 0 ? 'text-amber-500 animate-pulse' : 'text-slate-400'}`} />
@@ -302,13 +311,13 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
             <div className="text-right pl-2 border-l border-slate-200 dark:border-terminal-800">
               <span className="text-[10px] text-slate-400 block uppercase">SESSION BIAS</span>
               <span className={`text-sm sm:text-base font-extrabold ${summary.bias.includes('BULLISH') ? 'text-emerald-600 dark:text-emerald-400' :
-                  summary.bias.includes('BEARISH') ? 'text-rose-600 dark:text-rose-400' : 'text-amber-500'
+                summary.bias.includes('BEARISH') ? 'text-rose-600 dark:text-rose-400' : 'text-amber-500'
                 }`}>
                 {summary.bias.replace('_', ' ')}
               </span>
             </div>
             <div className={`px-2.5 py-1 rounded-xl text-xs font-bold ${summary.bias.includes('BULLISH') ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' :
-                summary.bias.includes('BEARISH') ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40' : 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
+              summary.bias.includes('BEARISH') ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40' : 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
               }`}>
               {summary.confidence}% Conf.
             </div>
@@ -366,6 +375,31 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               {summary.summaryRationale}
             </p>
           </div>
+        </div>
+
+        {/* Live Intraday Regime & Risk Discipline Strip */}
+        <div className="mt-3 rounded-xl border border-slate-200 dark:border-terminal-800 bg-slate-50/90 dark:bg-terminal-950/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
+            <span>VWAP: <strong className="text-slate-900 dark:text-white">₹{summary.regime.vwap.toFixed(1)}</strong></span>
+            <span>•</span>
+            <span>EMA 9/20: <strong className={summary.regime.ema9 >= summary.regime.ema20 ? 'text-emerald-500' : 'text-rose-500'}>{summary.regime.ema9.toFixed(0)} / {summary.regime.ema20.toFixed(0)}</strong></span>
+            <span>•</span>
+            <span>5m ATR: <strong className="text-blue-500">{summary.regime.spotAtr.toFixed(1)} pts</strong></span>
+            <span>•</span>
+            <span>RSI(14): <strong className="text-slate-900 dark:text-white">{summary.regime.rsi.toFixed(1)}</strong></span>
+            <span>•</span>
+            <span className={`px-2 py-0.5 rounded font-bold ${summary.regime.intradayTrend === 'BULLISH'
+              ? 'bg-emerald-500/15 text-emerald-500'
+              : summary.regime.intradayTrend === 'BEARISH'
+                ? 'bg-rose-500/15 text-rose-500'
+                : 'bg-amber-500/15 text-amber-500'
+              }`}>
+              Regime: {summary.regime.intradayTrend}
+            </span>
+          </div>
+          <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
+            ⚠️ No option trade is 100% loss-free — always exit immediately if Spot breaks the Invalidation level.
+          </span>
         </div>
       </div>
 
@@ -432,7 +466,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                 <Award className="h-4 w-4" /> TOP CALL BUY RECOMMENDATION
               </span>
               <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold">
-                {summary.topCallPick.confidenceScore}% Win Prob
+                {summary.topCallPick.confluencePassed}/{summary.topCallPick.confluenceTotal} • {summary.topCallPick.confidenceScore}%
               </span>
             </div>
 
@@ -452,21 +486,27 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
             {/* Target & SL Grid */}
             <div className="grid grid-cols-3 gap-2 bg-slate-100 dark:bg-terminal-850 p-2.5 rounded-lg text-center text-xs">
               <div>
-                <span className="text-[10px] text-slate-400 block">TARGET 1</span>
+                <span className="text-[10px] text-slate-400 block">TARGET 1 (+{summary.topCallPick.target1Percent}%)</span>
                 <span className="font-extrabold text-emerald-600 dark:text-emerald-400">₹{summary.topCallPick.target1.toFixed(1)}</span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">TARGET 2</span>
+                <span className="text-[10px] text-slate-400 block">TARGET 2 (+{summary.topCallPick.target2Percent}%)</span>
                 <span className="font-extrabold text-emerald-600 dark:text-emerald-400">₹{summary.topCallPick.target2.toFixed(1)}</span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">STOP LOSS</span>
+                <span className="text-[10px] text-slate-400 block">STOP LOSS ({summary.topCallPick.stopLossPercent}%)</span>
                 <span className="font-extrabold text-rose-600 dark:text-rose-400">₹{summary.topCallPick.stopLoss.toFixed(1)}</span>
               </div>
             </div>
 
             {/* Predicted Entry & Exit Timing Card */}
             <div className="p-2.5 rounded-lg bg-slate-100/70 dark:bg-terminal-850/80 border border-slate-200 dark:border-terminal-750 text-[11px] space-y-1">
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span className="flex items-center gap-1 font-bold text-rose-500">
+                  <ShieldAlert className="h-3 w-3" /> Spot Invalidation:
+                </span>
+                <span className="font-extrabold text-rose-500">Exit if NIFTY &lt; ₹{summary.topCallPick.spotInvalidation}</span>
+              </div>
               <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
                 <span className="flex items-center gap-1 font-bold text-blue-500">
                   <Clock className="h-3 w-3" /> Entry Timing:
@@ -491,8 +531,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <button
                 onClick={() => handleToggleAlert(summary.topCallPick!)}
                 className={`w-1/2 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${isAlertActive(summary.topCallPick!.strike, 'CE')
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/50 shadow-sm font-extrabold'
-                    : 'bg-white dark:bg-terminal-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-terminal-700 hover:border-amber-500'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/50 shadow-sm font-extrabold'
+                  : 'bg-white dark:bg-terminal-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-terminal-700 hover:border-amber-500'
                   }`}
               >
                 <Bell className={`h-3.5 w-3.5 ${isAlertActive(summary.topCallPick!.strike, 'CE') ? 'text-amber-600 dark:text-amber-400 fill-amber-500' : ''}`} />
@@ -528,11 +568,11 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                 No Safe Call Buy Setup
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                Market is in an intraday downtrend. Call buying is strictly restricted to prevent buying falling or dying OTM calls. Trade Puts (PE) or hold cash.
+                {summary.regime.lockReasonCall || (summary.regime.isChoppy ? 'Market is in sideways chop around VWAP. Call buying paused to avoid theta bleed.' : 'Insufficient confluence checks passed for a safe Call entry.')}
               </p>
             </div>
             <div className="p-2 rounded bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-300 font-semibold">
-              Rule: Never buy Calls against a falling index!
+              Rule: Never buy Calls against VWAP/EMA breakdown or chop!
             </div>
           </div>
         )}
@@ -545,7 +585,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                 <Award className="h-4 w-4" /> TOP PUT BUY RECOMMENDATION
               </span>
               <span className="text-xs px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-bold">
-                {summary.topPutPick.confidenceScore}% Win Prob
+                {summary.topPutPick.confluencePassed}/{summary.topPutPick.confluenceTotal} • {summary.topPutPick.confidenceScore}%
               </span>
             </div>
 
@@ -565,21 +605,27 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
             {/* Target & SL Grid */}
             <div className="grid grid-cols-3 gap-2 bg-slate-100 dark:bg-terminal-850 p-2.5 rounded-lg text-center text-xs">
               <div>
-                <span className="text-[10px] text-slate-400 block">TARGET 1</span>
+                <span className="text-[10px] text-slate-400 block">TARGET 1 (+{summary.topPutPick.target1Percent}%)</span>
                 <span className="font-extrabold text-emerald-600 dark:text-emerald-400">₹{summary.topPutPick.target1.toFixed(1)}</span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">TARGET 2</span>
+                <span className="text-[10px] text-slate-400 block">TARGET 2 (+{summary.topPutPick.target2Percent}%)</span>
                 <span className="font-extrabold text-emerald-600 dark:text-emerald-400">₹{summary.topPutPick.target2.toFixed(1)}</span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block">STOP LOSS</span>
+                <span className="text-[10px] text-slate-400 block">STOP LOSS ({summary.topPutPick.stopLossPercent}%)</span>
                 <span className="font-extrabold text-rose-600 dark:text-rose-400">₹{summary.topPutPick.stopLoss.toFixed(1)}</span>
               </div>
             </div>
 
             {/* Predicted Entry & Exit Timing Card */}
             <div className="p-2.5 rounded-lg bg-slate-100/70 dark:bg-terminal-850/80 border border-slate-200 dark:border-terminal-750 text-[11px] space-y-1">
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span className="flex items-center gap-1 font-bold text-rose-500">
+                  <ShieldAlert className="h-3 w-3" /> Spot Invalidation:
+                </span>
+                <span className="font-extrabold text-rose-500">Exit if NIFTY &gt; ₹{summary.topPutPick.spotInvalidation}</span>
+              </div>
               <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
                 <span className="flex items-center gap-1 font-bold text-blue-500">
                   <Clock className="h-3 w-3" /> Entry Timing:
@@ -604,8 +650,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <button
                 onClick={() => handleToggleAlert(summary.topPutPick!)}
                 className={`w-1/2 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${isAlertActive(summary.topPutPick!.strike, 'PE')
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/50 shadow-sm font-extrabold'
-                    : 'bg-white dark:bg-terminal-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-terminal-700 hover:border-amber-500'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/50 shadow-sm font-extrabold'
+                  : 'bg-white dark:bg-terminal-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-terminal-700 hover:border-amber-500'
                   }`}
               >
                 <Bell className={`h-3.5 w-3.5 ${isAlertActive(summary.topPutPick!.strike, 'PE') ? 'text-amber-600 dark:text-amber-400 fill-amber-500' : ''}`} />
@@ -641,11 +687,11 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                 No Safe Put Buy Setup
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                Market is in an upward trend. Put buying is restricted to prevent fighting against bullish momentum.
+                {summary.regime.lockReasonPut || (summary.regime.isChoppy ? 'Market is in sideways chop around VWAP. Put buying paused to avoid theta bleed.' : 'Insufficient confluence checks passed for a safe Put entry.')}
               </p>
             </div>
             <div className="p-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold">
-              Rule: Never buy Puts against a rising index!
+              Rule: Never buy Puts against VWAP/EMA breakout or chop!
             </div>
           </div>
         )}
@@ -738,15 +784,15 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               { id: 'BUY_CE', label: 'Buy Calls (CE)' },
               { id: 'BUY_PE', label: 'Buy Puts (PE)' },
               { id: 'NEAR_ATM', label: 'ATM & Near (±150)' },
-              { id: 'HIGH_CONFIDENCE', label: 'High Win Rate (≥70%)' },
+              { id: 'HIGH_CONFIDENCE', label: 'High Confluence (≥5/7)' },
               { id: 'WRITERS', label: 'Option Writers (Sellers)' },
             ].map((f) => (
               <button
                 key={f.id}
                 onClick={() => setSelectedFilter(f.id as any)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${selectedFilter === f.id
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-white dark:bg-terminal-850 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-terminal-700'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'bg-white dark:bg-terminal-850 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-terminal-700'
                   }`}
               >
                 {f.label}
@@ -784,7 +830,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <tr className="border-b border-slate-200 dark:border-terminal-800 text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-terminal-950/80">
                 <th className="py-2.5 px-3">Contract & Strike</th>
                 <th className="py-2.5 px-3">Prediction</th>
-                <th className="py-2.5 px-3">Win Probability</th>
+                <th className="py-2.5 px-3">Setup Score</th>
                 <th className="py-2.5 px-3 text-right">LTP (Live)</th>
                 <th className="py-2.5 px-3 text-right text-emerald-600 dark:text-emerald-400">Target 1</th>
                 <th className="py-2.5 px-3 text-right text-emerald-600 dark:text-emerald-400">Target 2</th>
@@ -806,18 +852,18 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                     key={`${pred.strike}_${pred.optionType}`}
                     onClick={() => setSelectedPrediction(pred)}
                     className={`transition-colors cursor-pointer ${hasAlert
-                        ? 'bg-amber-500/[0.07] dark:bg-amber-500/10 ring-1 ring-inset ring-amber-500/40'
-                        : isAtm
-                          ? 'bg-blue-600/[0.08] dark:bg-blue-600/10 font-medium'
-                          : 'hover:bg-slate-50 dark:hover:bg-terminal-800/40'
+                      ? 'bg-amber-500/[0.07] dark:bg-amber-500/10 ring-1 ring-inset ring-amber-500/40'
+                      : isAtm
+                        ? 'bg-blue-600/[0.08] dark:bg-blue-600/10 font-medium'
+                        : 'hover:bg-slate-50 dark:hover:bg-terminal-800/40'
                       }`}
                   >
                     {/* Contract Symbol */}
                     <td className="py-2.5 px-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${isCall
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                           }`}>
                           {pred.optionType}
                         </span>
@@ -829,13 +875,12 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                             ATM
                           </span>
                         )}
-                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
-                          pred.moneyness === 'ITM'
-                            ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                            : pred.moneyness === 'ATM'
+                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${pred.moneyness === 'ITM'
+                          ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                          : pred.moneyness === 'ATM'
                             ? 'bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/30'
                             : 'bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30'
-                        }`}>
+                          }`}>
                           {pred.moneyness}
                         </span>
                         <span className="text-[10px] text-slate-400 font-semibold">
@@ -855,13 +900,13 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                         <div className="w-16 h-2 bg-slate-200 dark:bg-terminal-700 rounded-full overflow-hidden">
                           <div
                             className={`h-full ${pred.confidenceScore >= 75 ? 'bg-emerald-500' :
-                                pred.confidenceScore >= 55 ? 'bg-blue-500' : 'bg-slate-400'
+                              pred.confidenceScore >= 55 ? 'bg-blue-500' : 'bg-slate-400'
                               }`}
                             style={{ width: `${pred.confidenceScore}%` }}
                           ></div>
                         </div>
                         <span className="text-xs font-bold text-slate-900 dark:text-white">
-                          {pred.confidenceScore}%
+                          {pred.confluencePassed}/{pred.confluenceTotal} ({pred.confidenceScore}%)
                         </span>
                       </div>
                     </td>
@@ -912,8 +957,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                           onClick={() => handleToggleAlert(pred)}
                           title={hasAlert ? "Remove Live Alert" : "Set Live Audio Alert"}
                           className={`p-1.5 rounded-lg border transition-all cursor-pointer ${hasAlert
-                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/50 shadow-sm font-bold'
-                              : 'bg-slate-100 dark:bg-terminal-800 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-terminal-700 hover:text-amber-600 dark:hover:text-amber-400'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/50 shadow-sm font-bold'
+                            : 'bg-slate-100 dark:bg-terminal-800 text-slate-500 dark:text-slate-400 border-slate-300 dark:border-terminal-700 hover:text-amber-600 dark:hover:text-amber-400'
                             }`}
                         >
                           <Bell className={`h-3.5 w-3.5 ${hasAlert ? 'text-amber-600 dark:text-amber-400 fill-amber-500' : ''}`} />
@@ -922,8 +967,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                         <button
                           onClick={() => onTradeClick(pred.symbol, pred.strike, pred.optionType, pred.entryPrice)}
                           className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${isCall
-                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                              : 'bg-rose-600 hover:bg-rose-500 text-white'
+                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                            : 'bg-rose-600 hover:bg-rose-500 text-white'
                             }`}
                         >
                           <Zap className="h-3 w-3" />
@@ -1147,8 +1192,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                 <span className="font-bold text-slate-900 dark:text-white block mt-0.5">{selectedPrediction.action.replace('_', ' ')}</span>
               </div>
               <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-terminal-850 border border-slate-200 dark:border-terminal-800">
-                <span className="text-[10px] text-slate-400 block">WIN CONFIDENCE</span>
-                <span className="font-bold text-emerald-500 block mt-0.5">{selectedPrediction.confidenceScore}%</span>
+                <span className="text-[10px] text-slate-400 block">SETUP SCORE</span>
+                <span className="font-bold text-emerald-500 block mt-0.5">{selectedPrediction.confluencePassed}/{selectedPrediction.confluenceTotal} ({selectedPrediction.confidenceScore}%)</span>
               </div>
               <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-terminal-850 border border-slate-200 dark:border-terminal-800">
                 <span className="text-[10px] text-slate-400 block">DELTA / IV</span>
@@ -1164,6 +1209,10 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-terminal-850 border border-slate-200 dark:border-terminal-800 space-y-2 text-xs">
               <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">ENTRY & EXIT TIMING FORECAST</span>
               <div className="space-y-1.5 pt-1">
+                <div className="flex justify-between items-center py-1 border-b border-slate-200 dark:border-terminal-800">
+                  <span className="text-rose-500 font-semibold flex items-center gap-1"><ShieldAlert className="h-3 w-3" /> Spot Invalidation:</span>
+                  <span className="font-bold text-rose-500">Exit if NIFTY {selectedPrediction.optionType === 'CE' ? '<' : '>'} ₹{selectedPrediction.spotInvalidation}</span>
+                </div>
                 <div className="flex justify-between items-center py-1 border-b border-slate-200 dark:border-terminal-800">
                   <span className="text-blue-500 font-semibold flex items-center gap-1"><Clock className="h-3 w-3" /> Optimal Entry Timing:</span>
                   <span className="font-bold text-slate-900 dark:text-white">{selectedPrediction.entryTimeWindow}</span>
@@ -1184,21 +1233,21 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
 
             {/* Target and Stoploss Levels */}
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-terminal-850 border border-slate-200 dark:border-terminal-800 space-y-2 text-xs">
-              <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">PREDICTED PRICE LEVELS</span>
+              <span className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">PREDICTED PRICE LEVELS (ATR + DELTA SIZED)</span>
               <div className="flex justify-between items-center py-1 border-b border-slate-200 dark:border-terminal-800">
                 <span className="text-slate-500">Current Entry Price:</span>
                 <span className="font-bold text-slate-900 dark:text-white">₹{selectedPrediction.entryPrice.toFixed(2)}</span>
               </div>
               <div className="flex justify-between items-center py-1 border-b border-slate-200 dark:border-terminal-800">
-                <span className="text-emerald-500">Target 1 (+30%):</span>
+                <span className="text-emerald-500">Target 1 ({selectedPrediction.target1Percent >= 0 ? '+' : ''}{selectedPrediction.target1Percent}%):</span>
                 <span className="font-bold text-emerald-500">₹{selectedPrediction.target1.toFixed(2)}</span>
               </div>
               <div className="flex justify-between items-center py-1 border-b border-slate-200 dark:border-terminal-800">
-                <span className="text-emerald-500">Target 2 (+65%):</span>
+                <span className="text-emerald-500">Target 2 ({selectedPrediction.target2Percent >= 0 ? '+' : ''}{selectedPrediction.target2Percent}%):</span>
                 <span className="font-bold text-emerald-500">₹{selectedPrediction.target2.toFixed(2)}</span>
               </div>
               <div className="flex justify-between items-center py-1">
-                <span className="text-rose-500">Stop Loss (-20%):</span>
+                <span className="text-rose-500">Stop Loss ({selectedPrediction.stopLossPercent >= 0 ? '+' : ''}{selectedPrediction.stopLossPercent}%):</span>
                 <span className="font-bold text-rose-500">₹{selectedPrediction.stopLoss.toFixed(2)}</span>
               </div>
             </div>
@@ -1219,8 +1268,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <button
                 onClick={() => handleToggleAlert(selectedPrediction)}
                 className={`w-1/2 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${isAlertActive(selectedPrediction.strike, selectedPrediction.optionType)
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/50 shadow-sm font-extrabold'
-                    : 'border-slate-300 dark:border-terminal-700 text-slate-700 dark:text-slate-300 hover:border-amber-500'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/50 shadow-sm font-extrabold'
+                  : 'border-slate-300 dark:border-terminal-700 text-slate-700 dark:text-slate-300 hover:border-amber-500'
                   }`}
               >
                 <Bell className={`h-4 w-4 ${isAlertActive(selectedPrediction.strike, selectedPrediction.optionType) ? 'text-amber-600 dark:text-amber-400 fill-amber-500' : ''}`} />

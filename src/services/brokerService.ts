@@ -152,7 +152,7 @@ function isAnyIndex(q: any): boolean {
   const sym = String(q.tradingSymbol || q.tradingsymbol || q.symbol || '').toUpperCase().trim();
 
   // Known Angel One Index Tokens (AMXIDX segment)
-  if (token === '99926000' || token === '99926009' || token === '99926074' || token === '99919000') {
+  if (token === '99926000' || token === '99926009' || token === '99926074' || token === '99919000' || token === '99926017') {
     return true;
   }
 
@@ -163,6 +163,7 @@ function isAnyIndex(q: any): boolean {
 
   if (
     sym === 'NIFTY 50' || sym === 'NIFTY INDEX' || sym === 'NIFTY-I' ||
+    sym === 'INDIA VIX' ||
     sym === 'NIFTY BANK' || sym === 'BANK NIFTY' || sym === 'BANKNIFTY' || sym === 'BANKNIFTY-I' ||
     sym === 'SENSEX' || sym === 'BSX' || sym === 'BSE SENSEX' ||
     sym === 'MIDCPNIFTY' || sym === 'NIFTY MID SELECT' || sym === 'MIDCAP SELECT' || sym === 'MIDCPNIFTY-I'
@@ -191,6 +192,7 @@ class BrokerService {
   private spotChange: number = 387.70;
   private spotChangePercent: number = 1.68;
   private spotVolume: number = 5500000;
+  private indiaVix: number = 13.82;
   private selectedExpiry: string = '';
   private currentAtmStrike: number = 23450;
   private lastUpdate: string = new Date().toISOString();
@@ -198,6 +200,8 @@ class BrokerService {
   private indicators: TechnicalIndicatorData | null = null;
   private signal: SignalOutput | null = null;
   private ticksMap: Map<string, NormalizedMarketTick> = new Map();
+  private optionBaselineOi: Map<string, number> = new Map();
+  private lastHistoricalSyncMs: number = 0;
   private instrumentMetaMap: Map<string, ListedInstrument> = new Map();
   private multiIndexSnapshots: Map<string, UnderlyingSnapshot> = new Map();
 
@@ -966,11 +970,84 @@ class BrokerService {
 
   private startAngelOnePolling(creds: AngelOneStoredCreds): void {
     this.stopPolling();
+    this.fetchAngelOneHistoricalCandles(creds);
     this.pollAngelOneQuotes(creds);
 
     this.pollingTimer = setInterval(() => {
       this.pollAngelOneQuotes(creds);
+      if (Date.now() - this.lastHistoricalSyncMs > 5 * 60 * 1000) {
+        this.fetchAngelOneHistoricalCandles(creds);
+      }
     }, this.pollIntervalMs);
+  }
+
+  private formatIstAngelDateTime(date: Date): string {
+    const istMs = date.getTime() + 5.5 * 3600 * 1000;
+    const ist = new Date(istMs);
+    const yyyy = ist.getUTCFullYear();
+    const mm = String(ist.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(ist.getUTCDate()).padStart(2, '0');
+    const hh = String(ist.getUTCHours()).padStart(2, '0');
+    const min = String(ist.getUTCMinutes()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+  }
+
+  private async fetchAngelOneHistoricalCandles(creds: AngelOneStoredCreds): Promise<void> {
+    try {
+      const jwt = cleanAngelJwt(creds.jwtToken || '');
+      if (!jwt || !creds.apiKey) return;
+      this.lastHistoricalSyncMs = Date.now();
+
+      const now = new Date();
+      const from = new Date(now.getTime() - 4 * 24 * 3600 * 1000);
+
+      const res = await axios.post(
+        '/api/angelone-quote',
+        {
+          apiKey: creds.apiKey,
+          jwtToken: jwt,
+          target: 'candle',
+          payload: {
+            exchange: 'NSE',
+            symboltoken: '99926000',
+            interval: 'FIVE_MINUTE',
+            fromdate: this.formatIstAngelDateTime(from),
+            todate: this.formatIstAngelDateTime(now),
+          },
+          clientPublicIp: '223.178.85.220',
+        },
+        { timeout: 10000 }
+      );
+
+      const rows = res.data?.data;
+      if (res.data?.success && Array.isArray(rows) && rows.length >= 10) {
+        const parsed: Candle[] = rows
+          .map((r: any) => {
+            if (!Array.isArray(r) || r.length < 5) return null;
+            const ts = String(r[0]);
+            const epoch = Math.floor(new Date(ts).getTime() / 1000);
+            if (!Number.isFinite(epoch)) return null;
+            return {
+              timestamp: ts,
+              time: epoch,
+              open: Number(r[1]),
+              high: Number(r[2]),
+              low: Number(r[3]),
+              close: Number(r[4]),
+              volume: Number(r[5] || 0),
+            };
+          })
+          .filter((c): c is Candle => c !== null && c.close > 0);
+
+        if (parsed.length >= 10) {
+          this.spotCandles = parsed.slice(-150);
+          this.recalculateIndicators();
+          this.notifyListeners();
+        }
+      }
+    } catch (err) {
+      console.warn('[AngelOne] Historical 5m candle sync skipped:', err);
+    }
   }
 
   private async pollAngelOneQuotes(creds: AngelOneStoredCreds): Promise<void> {
@@ -994,17 +1071,33 @@ class BrokerService {
       const midAtm = this.multiIndexSnapshots.get('MIDCPNIFTY')?.atmStrike || 14250;
       const nfyAtm = this.spotPrice || 25300;
 
-      const niftyTokens = angelScripService.getAtmTokensForIndex('NIFTY', nfyAtm, undefined, 4).tokens;
+      // Always include open paper-trading positions first so live MTM updates for any strike
+      const paperNfoTokens: string[] = [];
+      for (const pos of this.paperTradingService.getAccount().openPositions) {
+        const c =
+          angelScripService.getContract(pos.strikePrice, pos.optionType, pos.expiry || exp, 'NIFTY') ||
+          angelScripService.getContract(pos.strikePrice, pos.optionType, exp, 'NIFTY');
+        if (c?.token) paperNfoTokens.push(c.token);
+      }
+
+      const niftyTokens = angelScripService.getAtmTokensForIndex('NIFTY', nfyAtm, exp, 5).tokens;
       const bnfTokens = angelScripService.getAtmTokensForIndex('BANKNIFTY', bnfAtm, undefined, 2).tokens;
       const midTokens = angelScripService.getAtmTokensForIndex('MIDCPNIFTY', midAtm, undefined, 1).tokens;
       const snxTokens = angelScripService.getAtmTokensForIndex('SENSEX', snxAtm, undefined, 1).tokens;
 
-      const nfoTokens = [...niftyTokens, ...bnfTokens, ...midTokens];
+      // Keep total tokens across NSE + BSE + NFO + BFO strictly <= 49 (Angel One max is 50)
+      const maxNfoCount = Math.max(0, 49 - 5 - snxTokens.length);
+      const nfoTokenSet = new Set<string>();
+      for (const t of [...paperNfoTokens, ...niftyTokens, ...bnfTokens, ...midTokens]) {
+        if (nfoTokenSet.size >= maxNfoCount) break;
+        nfoTokenSet.add(t);
+      }
+      const nfoTokens = Array.from(nfoTokenSet);
 
       const payload: any = {
         mode: 'FULL',
         exchangeTokens: {
-          NSE: ['99926000', '99926009', '99926074'],
+          NSE: ['99926000', '99926009', '99926074', '99926017'],
           BSE: ['99919000'],
         }
       };
@@ -1113,6 +1206,15 @@ class BrokerService {
           }
         }
 
+        // 1b. Update live India VIX if returned
+        const vixRec = items.find(q => String(q?.symbolToken || q?.token || '').trim() === '99926017');
+        if (vixRec) {
+          const vixVal = Number(vixRec.ltp ?? vixRec.lastPrice ?? vixRec.close ?? 0);
+          if (vixVal > 5 && vixVal < 90) {
+            this.indiaVix = Number(vixVal.toFixed(2));
+          }
+        }
+
         // 2. Process Option Contracts (strictly excluding index records)
         for (const q of items) {
           if (!q || isAnyIndex(q)) continue;
@@ -1133,6 +1235,12 @@ class BrokerService {
 
           const bestBid = q.depth?.buy?.[0]?.price ? Number(q.depth.buy[0].price) : undefined;
           const bestAsk = q.depth?.sell?.[0]?.price ? Number(q.depth.sell[0].price) : undefined;
+          const oi = Number(q.opnInterest || 0);
+          if (oi > 0 && !this.optionBaselineOi.has(tokenStr)) {
+            this.optionBaselineOi.set(tokenStr, oi);
+          }
+          const baselineOi = this.optionBaselineOi.get(tokenStr);
+          const oiChange = baselineOi !== undefined && oi > 0 ? oi - baselineOi : undefined;
 
           const tick: NormalizedMarketTick = {
             provider: 'angelone',
@@ -1152,7 +1260,8 @@ class BrokerService {
             priceChange: netChange,
             changePercent,
             volume: Number(q.totTrdQty || q.tradeVolume || 0),
-            oi: Number(q.opnInterest || 0),
+            oi,
+            oiChange,
             bidPrice: bestBid,
             askPrice: bestAsk,
             exchangeTimestamp: now,
@@ -1174,12 +1283,7 @@ class BrokerService {
         }
 
         // Mark to market paper trading
-        const ltpMap = new Map<string, number>();
-        for (const [k, t] of this.ticksMap.entries()) {
-          ltpMap.set(k, t.ltp);
-          ltpMap.set(t.tradingSymbol, t.ltp);
-        }
-        this.paperTradingService.updateMarkToMarket(ltpMap);
+        this.syncPaperMarkToMarket();
 
         this.connectionStatus = 'connected';
         this.statusMessage = 'Angel One SmartAPI Live Market Feed Active';
@@ -1268,7 +1372,7 @@ class BrokerService {
 
         this.ticksMap.set(`MOCK_${s}_CE`, {
           provider: 'mock', exchange: 'NFO', instrumentKey: `MOCK_${s}_CE`, tradingSymbol: `NIFTY ${s} CE`,
-          instrumentType: 'CE', strike: s, expiry: mockExpiry,
+          instrumentType: 'CE', optionType: 'CE', strike: s, expiry: mockExpiry,
           ltp: Number((ceIntrinsic + timeVal + (Math.random() - 0.5) * 2).toFixed(2)),
           volume: Math.floor(50000 + Math.random() * 20000), oi: Math.floor(100000 + (s % 100 === 0 ? 50000 : 20000)),
           exchangeTimestamp: this.lastUpdate, receivedTimestamp: this.lastUpdate, isStale: false,
@@ -1276,7 +1380,7 @@ class BrokerService {
 
         this.ticksMap.set(`MOCK_${s}_PE`, {
           provider: 'mock', exchange: 'NFO', instrumentKey: `MOCK_${s}_PE`, tradingSymbol: `NIFTY ${s} PE`,
-          instrumentType: 'PE', strike: s, expiry: mockExpiry,
+          instrumentType: 'PE', optionType: 'PE', strike: s, expiry: mockExpiry,
           ltp: Number((peIntrinsic + timeVal + (Math.random() - 0.5) * 2).toFixed(2)),
           volume: Math.floor(45000 + Math.random() * 20000), oi: Math.floor(110000 + (s % 100 === 0 ? 60000 : 25000)),
           exchangeTimestamp: this.lastUpdate, receivedTimestamp: this.lastUpdate, isStale: false,
@@ -1303,10 +1407,27 @@ class BrokerService {
         });
       }
 
+      this.syncPaperMarkToMarket();
       this.updateSpotCandle(this.spotPrice);
       this.recalculateIndicators();
       this.notifyListeners(14);
     }, 1500);
+  }
+
+  private syncPaperMarkToMarket(): void {
+    const ltpMap = new Map<string, number>();
+    for (const [k, t] of this.ticksMap.entries()) {
+      if (t.ltp > 0) {
+        ltpMap.set(k, t.ltp);
+        ltpMap.set(t.tradingSymbol, t.ltp);
+        if (t.strike && t.optionType) {
+          ltpMap.set(`NIFTY_${t.strike}_${t.optionType}`, t.ltp);
+          ltpMap.set(`NIFTY ${t.strike} ${t.optionType}`, t.ltp);
+          ltpMap.set(`NIFTY 50 ${t.strike} ${t.optionType}`, t.ltp);
+        }
+      }
+    }
+    this.paperTradingService.updateMarkToMarket(ltpMap);
   }
 
   public subscribeActiveStrikes(): void {
@@ -1396,7 +1517,7 @@ class BrokerService {
       atmStrike,
       nearestExpiry: activeExpiry,
       availableExpiries: available.length > 0 ? available : [activeExpiry],
-      indiaVix: 13.82,
+      indiaVix: this.indiaVix,
       marketStatus: 'OPEN',
       lastUpdate: this.lastUpdate,
       isSimulated: this.activeProvider === 'mock',
@@ -1421,6 +1542,10 @@ class BrokerService {
     let totalPeOi = 0;
     let totalCeVolume = 0;
     let totalPeVolume = 0;
+    let maxCeOi = -1;
+    let maxPeOi = -1;
+    let resistanceStrike = atmStrike + 100;
+    let supportStrike = atmStrike - 100;
     const rows: OptionChainRow[] = [];
 
     for (const strike of selectedStrikes) {
@@ -1459,10 +1584,38 @@ class BrokerService {
       const ceVol = ceTick?.volume ?? Math.floor(40000 + Math.random() * 20000);
       const peVol = peTick?.volume ?? Math.floor(38000 + Math.random() * 20000);
 
+      if (strike >= atmStrike && ceOi > maxCeOi) {
+        maxCeOi = ceOi;
+        resistanceStrike = strike;
+      }
+      if (strike <= atmStrike && peOi > maxPeOi) {
+        maxPeOi = peOi;
+        supportStrike = strike;
+      }
+
+      const ceGreeks = IndicatorService.calculateOptionGreeks({
+        spot,
+        strike,
+        expiry: underlying.nearestExpiry,
+        ltp: ceLtp,
+        optionType: 'CE',
+        fallbackIvPercent: this.indiaVix,
+      });
+      const peGreeks = IndicatorService.calculateOptionGreeks({
+        spot,
+        strike,
+        expiry: underlying.nearestExpiry,
+        ltp: peLtp,
+        optionType: 'PE',
+        fallbackIvPercent: this.indiaVix,
+      });
+
       totalCeOi += ceOi;
       totalPeOi += peOi;
       totalCeVolume += ceVol;
       totalPeVolume += peVol;
+
+      const isMock = this.activeProvider === 'mock';
 
       rows.push({
         strike,
@@ -1486,12 +1639,12 @@ class BrokerService {
           ask: ceTick?.askPrice ?? Number((ceLtp + 0.25).toFixed(2)),
           volume: ceVol,
           oi: ceOi,
-          oiChange: ceTick?.oiChange ?? -3200,
-          iv: 13.5,
-          delta: 0.5,
-          theta: -8,
-          gamma: 0.002,
-          vega: 12,
+          oiChange: ceTick?.oiChange ?? (isMock ? -3200 : 0),
+          iv: ceTick?.iv ?? ceGreeks.iv,
+          delta: ceTick?.delta ?? ceGreeks.delta,
+          theta: ceTick?.theta ?? ceGreeks.theta,
+          gamma: ceTick?.gamma ?? ceGreeks.gamma,
+          vega: ceTick?.vega ?? ceGreeks.vega,
           lastUpdate: ceTick?.receivedTimestamp ?? this.lastUpdate,
           isStale: false,
         },
@@ -1513,12 +1666,12 @@ class BrokerService {
           ask: peTick?.askPrice ?? Number((peLtp + 0.25).toFixed(2)),
           volume: peVol,
           oi: peOi,
-          oiChange: peTick?.oiChange ?? 1800,
-          iv: 13.5,
-          delta: -0.5,
-          theta: -8,
-          gamma: 0.002,
-          vega: 12,
+          oiChange: peTick?.oiChange ?? (isMock ? 1800 : 0),
+          iv: peTick?.iv ?? peGreeks.iv,
+          delta: peTick?.delta ?? peGreeks.delta,
+          theta: peTick?.theta ?? peGreeks.theta,
+          gamma: peTick?.gamma ?? peGreeks.gamma,
+          vega: peTick?.vega ?? peGreeks.vega,
           lastUpdate: peTick?.receivedTimestamp ?? this.lastUpdate,
           isStale: false,
         }
@@ -1544,8 +1697,8 @@ class BrokerService {
       oiPcr,
       volumePcr,
       maxPainStrike: maxPain || atmStrike,
-      supportStrike: atmStrike - 100,
-      resistanceStrike: atmStrike + 100,
+      supportStrike,
+      resistanceStrike,
       provider: this.activeProvider,
       dataFreshness: this.activeProvider === 'mock' ? 'SIMULATED' : 'LIVE',
       timestamp: this.lastUpdate,

@@ -1,9 +1,12 @@
 import https from 'https';
 
-function requestAngelQuote(apiKey, jwtToken, payload, publicIp) {
+function requestAngelQuote(apiKey, jwtToken, payload, publicIp, target = 'quote') {
   return new Promise((resolve, reject) => {
     const postData = JSON.stringify(payload || {});
     const cleanJwt = String(jwtToken || '').replace(/^bearer\s+/i, '').trim();
+    const url = target === 'candle'
+      ? 'https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData'
+      : 'https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote';
 
     const headers = {
       'Content-Type': 'application/json',
@@ -19,7 +22,7 @@ function requestAngelQuote(apiKey, jwtToken, payload, publicIp) {
     };
 
     const req = https.request(
-      'https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote',
+      url,
       {
         method: 'POST',
         headers,
@@ -77,7 +80,7 @@ export default async function handler(req, res) {
   try {
     const raw = req.body;
     const body = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});
-    const { apiKey, jwtToken, payload, clientPublicIp } = body;
+    const { apiKey, jwtToken, payload, clientPublicIp, target } = body;
 
     if (!apiKey?.trim() || !jwtToken?.trim()) {
       return res.status(400).json({
@@ -87,7 +90,7 @@ export default async function handler(req, res) {
     }
 
     const publicIp = clientPublicIp?.trim() || '223.178.85.220';
-    const quoteResult = await requestAngelQuote(apiKey, jwtToken, payload, publicIp);
+    const quoteResult = await requestAngelQuote(apiKey, jwtToken, payload, publicIp, target || 'quote');
 
     const d = quoteResult.data;
     if (d && typeof d === 'object') {

@@ -11,6 +11,7 @@ export type AlertStatus =
   | 'TARGET1_HIT' 
   | 'TARGET2_HIT' 
   | 'STOPLOSS_HIT' 
+  | 'REVERSAL_WARNING'
   | 'TIME_EXPIRED';
 
 export interface LiveAlert {
@@ -23,6 +24,7 @@ export interface LiveAlert {
   target1: number;
   target2: number;
   stopLoss: number;
+  spotInvalidation?: number;
   maxHoldMinutes: number;
   createdAt: number;
   currentLtp: number;
@@ -214,6 +216,7 @@ class AlertManager {
     target1: number;
     target2: number;
     stopLoss: number;
+    spotInvalidation?: number;
     maxHoldMinutes?: number;
     soundEnabled?: boolean;
   }): LiveAlert {
@@ -230,6 +233,7 @@ class AlertManager {
       target1: params.target1,
       target2: params.target2,
       stopLoss: params.stopLoss,
+      spotInvalidation: params.spotInvalidation,
       maxHoldMinutes: params.maxHoldMinutes || 60,
       createdAt: existing ? existing.createdAt : Date.now(),
       currentLtp: existing ? existing.currentLtp : params.entryPrice,
@@ -376,6 +380,55 @@ class AlertManager {
 
     // Save update without spamming notifications
     this.saveToStorage();
+  }
+
+  /**
+   * Monitors NIFTY spot against VWAP/EMA9/invalidation level to warn early on sudden reversals
+   */
+  public evaluateSpotReversal(params: {
+    spotPrice: number;
+    vwap: number | null;
+    ema9: number | null;
+    macdHist: number | null;
+  }): void {
+    const { spotPrice, vwap, ema9, macdHist } = params;
+    if (!spotPrice || spotPrice <= 0) return;
+
+    const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+    for (const alert of this.alerts.values()) {
+      if (alert.action === 'SELL_WRITE') continue;
+      if (alert.status === 'STOPLOSS_HIT' || alert.status === 'TARGET2_HIT' || alert.status === 'TIME_EXPIRED') {
+        continue;
+      }
+      if (alert.notifiedEvents['REVERSAL_WARNING']) continue;
+
+      const isCall = alert.optionType === 'CE';
+      const invalidationBreached = alert.spotInvalidation
+        ? (isCall ? spotPrice < alert.spotInvalidation : spotPrice > alert.spotInvalidation)
+        : false;
+      const structureBroken = vwap && ema9
+        ? (isCall
+            ? spotPrice < vwap && spotPrice < ema9 && (macdHist === null || macdHist < 0)
+            : spotPrice > vwap && spotPrice > ema9 && (macdHist === null || macdHist > 0))
+        : false;
+
+      if (invalidationBreached || structureBroken) {
+        alert.status = 'REVERSAL_WARNING';
+        alert.lastTriggeredEvent = 'REVERSAL EXIT WARNING';
+        alert.lastTriggeredTime = timeStr;
+        alert.notifiedEvents['REVERSAL_WARNING'] = true;
+
+        if (alert.soundEnabled) this.sound.play('STOPLOSS');
+        const title = `⚠️ Reversal Exit Warning: ${alert.symbol}`;
+        const msg = isCall
+          ? `NIFTY spot (₹${spotPrice.toFixed(1)}) broke below VWAP/EMA9 support. Exit CE early to protect capital!`
+          : `NIFTY spot (₹${spotPrice.toFixed(1)}) broke above VWAP/EMA9 resistance. Exit PE early to protect capital!`;
+        this.triggerDesktopNotification(title, msg);
+        this.notify({ title, message: msg, type: 'warning' });
+        return;
+      }
+    }
   }
 }
 
