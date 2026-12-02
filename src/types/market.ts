@@ -173,9 +173,12 @@ export interface SignalOutput {
   atmStrike: number;
   expiry: string;
   suggestedContract: string;
+  optionType?: OptionType;
   contractLtp: number;
   targetPrice: number;
   stopLossPrice: number;
+  spotInvalidation?: number;
+  confidence?: number;
   riskRewardRatio: string;
   indicators: {
     ema9: number | null;

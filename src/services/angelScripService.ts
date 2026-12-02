@@ -114,15 +114,55 @@ class AngelScripService {
     }
   }
 
+  private getTodayIstIso(): string {
+    return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+  }
+
   public getAvailableExpiries(index = 'NIFTY'): string[] {
-    return this.expiriesByIndex.get(index) || this.expiriesByIndex.get('NIFTY') || [];
+    const all = this.expiriesByIndex.get(index) || this.expiriesByIndex.get('NIFTY') || [];
+    const today = this.getTodayIstIso();
+    const upcoming = all.filter(e => e >= today);
+    return upcoming.length > 0 ? upcoming : all;
   }
 
   public getNearestExpiry(index = 'NIFTY'): string {
     const list = this.getAvailableExpiries(index);
-    const today = new Date().toISOString().split('T')[0];
+    const today = this.getTodayIstIso();
     const upcoming = list.find(e => e >= today);
-    return upcoming || list[0] || (index === 'SENSEX' ? '2026-11-19' : '2026-11-23');
+    return upcoming || list[0] || (index === 'SENSEX' ? '2026-12-03' : '2026-12-08');
+  }
+
+  public mergeLiveContracts(newContracts: AngelContract[]): number {
+    let added = 0;
+    const expirySetByIndex = new Map<string, Set<string>>();
+    for (const [idx, list] of this.expiriesByIndex.entries()) {
+      expirySetByIndex.set(idx, new Set(list));
+    }
+
+    for (const contract of newContracts) {
+      if (!contract.token || this.tokenMap.has(contract.token)) continue;
+      this.contracts.push(contract);
+      this.tokenMap.set(contract.token, contract);
+      this.symbolMap.set(contract.symbol, contract);
+
+      const idxKey = contract.index || 'NIFTY';
+      this.strikeMap.set(`${idxKey}_${contract.strike}_${contract.type}_${contract.isoExpiry}`, contract);
+      this.strikeMap.set(`${idxKey}_${contract.strike}_${contract.type}_${contract.expiry}`, contract);
+      if (idxKey === 'NIFTY') {
+        this.strikeMap.set(`${contract.strike}_${contract.type}_${contract.isoExpiry}`, contract);
+        this.strikeMap.set(`${contract.strike}_${contract.type}_${contract.expiry}`, contract);
+      }
+      if (contract.isoExpiry) {
+        if (!expirySetByIndex.has(idxKey)) expirySetByIndex.set(idxKey, new Set<string>());
+        expirySetByIndex.get(idxKey)!.add(contract.isoExpiry);
+      }
+      added++;
+    }
+
+    for (const [idx, set] of expirySetByIndex.entries()) {
+      this.expiriesByIndex.set(idx, Array.from(set).sort());
+    }
+    return added;
   }
 
   public getStrikesForExpiry(isoExpiry: string, index = 'NIFTY'): number[] {
@@ -144,9 +184,9 @@ class AngelScripService {
     return (
       this.strikeMap.get(`${idx}_${strike}_${type}_${isoExp}`) ||
       this.strikeMap.get(`${idx}_${strike}_${type}_${exp}`) ||
-      this.strikeMap.get(`${idx}_${strike}_${type}`) ||
       this.strikeMap.get(`${strike}_${type}_${isoExp}`) ||
-      this.strikeMap.get(`${strike}_${type}_${exp}`)
+      this.strikeMap.get(`${strike}_${type}_${exp}`) ||
+      (!isoExpiry ? this.strikeMap.get(`${idx}_${strike}_${type}`) : undefined)
     );
   }
 
@@ -208,8 +248,8 @@ class AngelScripService {
 
     const indexToken =
       index === 'BANKNIFTY' ? '99926009' :
-      index === 'SENSEX' ? '99919000' :
-      index === 'MIDCPNIFTY' ? '99926074' : '99926000';
+        index === 'SENSEX' ? '99919000' :
+          index === 'MIDCPNIFTY' ? '99926074' : '99926000';
 
     const indexExchange = index === 'SENSEX' ? 'BSE' : 'NSE';
 

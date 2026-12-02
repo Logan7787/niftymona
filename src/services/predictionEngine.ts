@@ -550,15 +550,19 @@ export class PredictionEngine {
     const regime = this.analyzeMarketRegime(underlying, indicators);
 
     for (const row of chain.rows) {
-      const cePred = this.predictContract(
-        row.ce, row.strike, 'CE', underlying, indicators, pcr, keySupport, keyResistance, regime
-      );
-      predictions.push(cePred);
+      if (row.ce.ltp !== null && row.ce.ltp > 0) {
+        const cePred = this.predictContract(
+          row.ce, row.strike, 'CE', underlying, indicators, pcr, keySupport, keyResistance, regime
+        );
+        predictions.push(cePred);
+      }
 
-      const pePred = this.predictContract(
-        row.pe, row.strike, 'PE', underlying, indicators, pcr, keySupport, keyResistance, regime
-      );
-      predictions.push(pePred);
+      if (row.pe.ltp !== null && row.pe.ltp > 0) {
+        const pePred = this.predictContract(
+          row.pe, row.strike, 'PE', underlying, indicators, pcr, keySupport, keyResistance, regime
+        );
+        predictions.push(pePred);
+      }
     }
 
     // Strict Buyer Picks: ITM / ATM ONLY, high confluence, never forced in chop/reversal

@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { 
-  LayoutDashboard, TableProperties, Target, LineChart, 
+  LayoutDashboard, TableProperties, Target, 
   BellRing, Briefcase, History, KeyRound, Sliders, Radio, Eye, Sparkles
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -16,7 +16,6 @@ export type PageId =
   | 'prediction'
   | 'option-chain' 
   | 'atm-analysis' 
-  | 'charts' 
   | 'signals' 
   | 'paper-trading' 
   | 'historical' 
@@ -28,9 +27,10 @@ interface NavbarProps {
   activePage: PageId;
   onSelectPage: (page: PageId) => void;
   openTradesCount?: number;
+  activeAlertsCount?: number;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ activePage, onSelectPage, openTradesCount = 0 }) => {
+export const Navbar: React.FC<NavbarProps> = ({ activePage, onSelectPage, openTradesCount = 0, activeAlertsCount = 0 }) => {
   const { user } = useAuth();
 
   const isRestrictedUser = Boolean(
@@ -45,8 +45,7 @@ export const Navbar: React.FC<NavbarProps> = ({ activePage, onSelectPage, openTr
     { id: 'prediction', label: 'Prediction', icon: Sparkles },
     { id: 'option-chain', label: 'Live Option Chain', icon: TableProperties },
     { id: 'atm-analysis', label: 'ATM Strike Analysis', icon: Target },
-    { id: 'charts', label: 'Technical Charts', icon: LineChart },
-    { id: 'signals', label: 'Signals & Alerts', icon: BellRing },
+    { id: 'signals', label: 'Signals & Alerts', icon: BellRing, badge: activeAlertsCount > 0 ? activeAlertsCount : undefined },
     { id: 'paper-trading', label: 'Paper Trading', icon: Briefcase, badge: openTradesCount > 0 ? openTradesCount : undefined },
     { id: 'historical', label: 'Historical Analysis', icon: History },
     { id: 'broker-settings', label: 'Broker APIs', icon: KeyRound },

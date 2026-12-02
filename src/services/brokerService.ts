@@ -970,6 +970,7 @@ class BrokerService {
 
   private startAngelOnePolling(creds: AngelOneStoredCreds): void {
     this.stopPolling();
+    this.syncUpcomingWeeklyContracts(creds);
     this.fetchAngelOneHistoricalCandles(creds);
     this.pollAngelOneQuotes(creds);
 
@@ -979,6 +980,92 @@ class BrokerService {
         this.fetchAngelOneHistoricalCandles(creds);
       }
     }, this.pollIntervalMs);
+  }
+
+  /**
+   * Automatically discovers upcoming Tuesday NIFTY weekly expiry tokens via Angel One searchScrip
+   * if the bundled contract list has no expiry within the next 8 days.
+   */
+  private async syncUpcomingWeeklyContracts(creds: AngelOneStoredCreds): Promise<void> {
+    try {
+      const jwt = cleanAngelJwt(creds.jwtToken || '');
+      if (!jwt || !creds.apiKey) return;
+
+      const todayIst = new Date(Date.now() + 5.5 * 3600 * 1000);
+      const todayStr = todayIst.toISOString().split('T')[0];
+      const nearest = angelScripService.getNearestExpiry('NIFTY');
+      const diffDays = nearest
+        ? (Date.parse(`${nearest}T00:00:00Z`) - Date.parse(`${todayStr}T00:00:00Z`)) / (24 * 3600 * 1000)
+        : 999;
+
+      // Bundled expiries already cover the current week
+      if (diffDays >= 0 && diffDays <= 8) return;
+
+      const MONS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+      // Probe next 10 calendar days (Tuesday weekly + Monday/Wednesday holiday shifts)
+      const candidates: string[] = [];
+      for (let d = 0; d <= 10; d++) {
+        const dt = new Date(todayIst.getTime() + d * 24 * 3600 * 1000);
+        const dow = dt.getUTCDay();
+        if (dow === 2 || dow === 1 || dow === 4) {
+          const dd = String(dt.getUTCDate()).padStart(2, '0');
+          const mmm = MONS[dt.getUTCMonth()];
+          const yy = String(dt.getUTCFullYear()).slice(-2);
+          candidates.push(`NIFTY${dd}${mmm}${yy}`);
+        }
+      }
+
+      const discovered: any[] = [];
+      for (const prefix of candidates.slice(0, 4)) {
+        const res = await axios.post(
+          '/api/angelone-quote',
+          {
+            apiKey: creds.apiKey,
+            jwtToken: jwt,
+            target: 'searchscrip',
+            payload: { exchange: 'NFO', searchscrip: prefix },
+            clientPublicIp: '223.178.85.220',
+          },
+          { timeout: 8000 }
+        );
+        const list = res.data?.data;
+        if (Array.isArray(list) && list.length > 0) {
+          for (const item of list) {
+            const sym = String(item.tradingsymbol || item.tradingSymbol || '');
+            const m = sym.match(/^NIFTY(\d{2}[A-Z]{3})(\d{2})(\d+)(CE|PE)$/);
+            if (!m) continue;
+            const expiry = `${m[1]}20${m[2]}`;
+            const isoExpiry = angelToIsoExpiry(expiry);
+            discovered.push({
+              token: String(item.symboltoken || item.token),
+              symbol: sym,
+              index: 'NIFTY',
+              exchange: 'NFO' as const,
+              expiry,
+              isoExpiry,
+              strike: Number(m[3]),
+              type: m[4] as 'CE' | 'PE',
+              instrumentType: m[4] as 'CE' | 'PE',
+              lotSize: 65,
+              tickSize: 0.05,
+            });
+          }
+          if (discovered.length > 0) break;
+        }
+      }
+
+      if (discovered.length > 0) {
+        const added = angelScripService.mergeLiveContracts(discovered);
+        if (added > 0) {
+          const newNearest = angelScripService.getNearestExpiry('NIFTY');
+          this.selectedExpiry = newNearest;
+          this.rebuildAngelInstruments(this.currentAtmStrike, newNearest);
+          this.notifyListeners();
+        }
+      }
+    } catch (err) {
+      console.warn('[AngelOne] Upcoming weekly expiry sync skipped:', err);
+    }
   }
 
   private formatIstAngelDateTime(date: Date): string {
@@ -1063,13 +1150,7 @@ class BrokerService {
 
       const exp = this.selectedExpiry || angelScripService.getNearestExpiry('NIFTY');
 
-      // Collect ATM option tokens for all 4 indices to stream live quotes simultaneously
-      // Keep total tokens under Angel One's strict 50-token global limit across all exchanges
-      // Allocation: 4 indices (3 NSE + 1 BSE) + 18 Nifty (±4 strikes) + 10 BankNifty (±2 strikes) + 6 Midcap (±1 strike) + 6 Sensex (±1 strike) = 44 tokens (safe margin < 50)
-      const bnfAtm = this.multiIndexSnapshots.get('BANKNIFTY')?.atmStrike || 61500;
-      const snxAtm = this.multiIndexSnapshots.get('SENSEX')?.atmStrike || 81900;
-      const midAtm = this.multiIndexSnapshots.get('MIDCPNIFTY')?.atmStrike || 14250;
-      const nfyAtm = this.spotPrice || 25300;
+      const nfyAtm = this.spotPrice || 25600;
 
       // Always include open paper-trading positions first so live MTM updates for any strike
       const paperNfoTokens: string[] = [];
@@ -1080,15 +1161,13 @@ class BrokerService {
         if (c?.token) paperNfoTokens.push(c.token);
       }
 
-      const niftyTokens = angelScripService.getAtmTokensForIndex('NIFTY', nfyAtm, exp, 5).tokens;
-      const bnfTokens = angelScripService.getAtmTokensForIndex('BANKNIFTY', bnfAtm, undefined, 2).tokens;
-      const midTokens = angelScripService.getAtmTokensForIndex('MIDCPNIFTY', midAtm, undefined, 1).tokens;
-      const snxTokens = angelScripService.getAtmTokensForIndex('SENSEX', snxAtm, undefined, 1).tokens;
-
-      // Keep total tokens across NSE + BSE + NFO + BFO strictly <= 49 (Angel One max is 50)
-      const maxNfoCount = Math.max(0, 49 - 5 - snxTokens.length);
+      // Allocate full ±10 NIFTY strikes (21 strikes × 2 = 42 tokens) + up to 5 open paper positions
+      // Plus 2 NSE index tokens (NIFTY 50 + INDIA VIX) = max 49 total (under Angel One's 50-token limit)
+      const niftyTokens = angelScripService.getAtmTokensForIndex('NIFTY', nfyAtm, exp, 10).tokens;
+      const nseIndexTokens = ['99926000', '99926017'];
+      const maxNfoCount = Math.max(0, 49 - nseIndexTokens.length);
       const nfoTokenSet = new Set<string>();
-      for (const t of [...paperNfoTokens, ...niftyTokens, ...bnfTokens, ...midTokens]) {
+      for (const t of [...paperNfoTokens, ...niftyTokens]) {
         if (nfoTokenSet.size >= maxNfoCount) break;
         nfoTokenSet.add(t);
       }
@@ -1097,16 +1176,12 @@ class BrokerService {
       const payload: any = {
         mode: 'FULL',
         exchangeTokens: {
-          NSE: ['99926000', '99926009', '99926074', '99926017'],
-          BSE: ['99919000'],
+          NSE: nseIndexTokens,
         }
       };
 
       if (nfoTokens.length > 0) {
         payload.exchangeTokens.NFO = nfoTokens;
-      }
-      if (snxTokens.length > 0) {
-        payload.exchangeTokens.BFO = snxTokens;
       }
 
       const res = await axios.post(
@@ -1278,7 +1353,7 @@ class BrokerService {
           }
           const angelMeta = angelScripService.getContractByToken(tokenStr);
           if (angelMeta?.index && angelMeta.strike && angelMeta.type) {
-            this.ticksMap.set(`${angelMeta.index}_${angelMeta.strike}_${angelMeta.type}`, tick);
+            this.ticksMap.set(`${angelMeta.index}_${angelMeta.strike}_${angelMeta.type}_${angelMeta.isoExpiry}`, tick);
           }
         }
 
@@ -1450,15 +1525,39 @@ class BrokerService {
     this.selectedExpiry = expiry;
     if (this.activeProvider === 'angelone') {
       this.rebuildAngelInstruments(this.currentAtmStrike, expiry);
+      const creds = this.getAngelOneCredentials();
+      if (creds?.apiKey && creds?.jwtToken) {
+        this.pollAngelOneQuotes(creds);
+      }
     }
     this.subscribeActiveStrikes();
     this.notifyListeners();
   }
 
   private updateSpotCandle(spot: number): void {
+    if (!spot || spot <= 0) return;
     const nowSec = Math.floor(Date.now() / 1000);
     const bucket = Math.floor(nowSec / 300) * 300;
     const last = this.spotCandles[this.spotCandles.length - 1];
+
+    // If existing candles are from a different price regime (e.g. 23,440 mock startup vs 25,670 live),
+    // reset immediately so VWAP, EMAs, and ATR are never corrupted before historical sync completes.
+    if (last && last.close > 0 && Math.abs(spot - last.close) / spot > 0.04) {
+      const openRef = this.spotOpen > 10000 ? this.spotOpen : spot;
+      const highRef = this.spotHigh > 10000 ? Math.max(this.spotHigh, spot) : spot;
+      const lowRef = this.spotLow > 10000 ? Math.min(this.spotLow, spot) : spot;
+      this.spotCandles = [{
+        timestamp: new Date(bucket * 1000).toISOString(),
+        time: bucket,
+        open: openRef,
+        high: highRef,
+        low: lowRef,
+        close: spot,
+        volume: 15000,
+      }];
+      return;
+    }
+
     if (last && last.time === bucket) {
       last.high = Math.max(last.high, spot);
       last.low = Math.min(last.low, spot);
@@ -1473,7 +1572,7 @@ class BrokerService {
         close: spot,
         volume: 15000,
       });
-      if (this.spotCandles.length > 100) this.spotCandles.shift();
+      if (this.spotCandles.length > 150) this.spotCandles.shift();
     }
   }
 
@@ -1548,22 +1647,23 @@ class BrokerService {
     let supportStrike = atmStrike - 100;
     const rows: OptionChainRow[] = [];
 
+    const isMock = this.activeProvider === 'mock';
+    const todayIstStr = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+    const isExpiryToday = underlying.nearestExpiry === todayIstStr;
+
     for (const strike of selectedStrikes) {
       const isAtm = strike === atmStrike;
       const distanceFromAtm = Math.round((strike - atmStrike) / strikeInterval);
 
-      // Find contract ticks
+      // Find contract ticks strictly for the selected expiry
       const ceTick = this.findContractTick(strike, 'CE', underlying.nearestExpiry);
       const peTick = this.findContractTick(strike, 'PE', underlying.nearestExpiry);
 
-      // Spot-anchored realistic pricing if market quote is in post-market/closed hours
-      const spot = underlying.spotPrice || 22749.75;
+      const spot = underlying.spotPrice || 25600;
       const ceIntrinsic = Math.max(0, spot - strike);
       const peIntrinsic = Math.max(0, strike - spot);
       const dist = Math.abs(spot - strike);
 
-      const todayStr = new Date().toISOString().split('T')[0];
-      const isExpiryToday = underlying.nearestExpiry === todayStr;
       const baseAtmTimeVal = isExpiryToday ? 18 : 65;
       const decayCoeff = isExpiryToday ? 0.015 : 0.006;
       const estTimeVal = Math.max(0.25, Number((baseAtmTimeVal * Math.exp(-dist * decayCoeff)).toFixed(2)));
@@ -1573,49 +1673,52 @@ class BrokerService {
       const calcCePrev = Number((calcCeLtp * (isExpiryToday ? 1.45 : 1.12)).toFixed(2));
       const calcPePrev = Number((calcPeLtp * (isExpiryToday ? 0.75 : 0.92)).toFixed(2));
 
-      const ceLtp = ceTick?.ltp ?? calcCeLtp;
-      const peLtp = peTick?.ltp ?? calcPeLtp;
-      const ceChange = ceTick?.priceChange ?? Number((ceLtp - calcCePrev).toFixed(2));
-      const peChange = peTick?.priceChange ?? Number((peLtp - calcPePrev).toFixed(2));
-      const ceChangePct = ceTick?.changePercent ?? (calcCePrev > 0 ? Number(((ceChange / calcCePrev) * 100).toFixed(2)) : 0);
-      const peChangePct = peTick?.changePercent ?? (calcPePrev > 0 ? Number(((peChange / calcPePrev) * 100).toFixed(2)) : 0);
-      const ceOi = ceTick?.oi ?? Math.floor(75000 + (strike % 100 === 0 ? 60000 : 25000));
-      const peOi = peTick?.oi ?? Math.floor(85000 + (strike % 100 === 0 ? 65000 : 30000));
-      const ceVol = ceTick?.volume ?? Math.floor(40000 + Math.random() * 20000);
-      const peVol = peTick?.volume ?? Math.floor(38000 + Math.random() * 20000);
+      // Never mix synthetic fallback prices into live broker feeds
+      const ceLtp = ceTick?.ltp ?? (isMock ? calcCeLtp : null);
+      const peLtp = peTick?.ltp ?? (isMock ? calcPeLtp : null);
+      const ceChange = ceTick?.priceChange ?? (isMock && ceLtp !== null ? Number((ceLtp - calcCePrev).toFixed(2)) : null);
+      const peChange = peTick?.priceChange ?? (isMock && peLtp !== null ? Number((peLtp - calcPePrev).toFixed(2)) : null);
+      const ceChangePct = ceTick?.changePercent ?? (isMock && ceChange !== null && calcCePrev > 0 ? Number(((ceChange / calcCePrev) * 100).toFixed(2)) : null);
+      const peChangePct = peTick?.changePercent ?? (isMock && peChange !== null && calcPePrev > 0 ? Number(((peChange / calcPePrev) * 100).toFixed(2)) : null);
+      const ceOi = ceTick?.oi ?? (isMock ? Math.floor(75000 + (strike % 100 === 0 ? 60000 : 25000)) : null);
+      const peOi = peTick?.oi ?? (isMock ? Math.floor(85000 + (strike % 100 === 0 ? 65000 : 30000)) : null);
+      const ceVol = ceTick?.volume ?? (isMock ? Math.floor(40000 + Math.random() * 20000) : null);
+      const peVol = peTick?.volume ?? (isMock ? Math.floor(38000 + Math.random() * 20000) : null);
 
-      if (strike >= atmStrike && ceOi > maxCeOi) {
+      if (ceOi !== null && strike >= atmStrike && ceOi > maxCeOi) {
         maxCeOi = ceOi;
         resistanceStrike = strike;
       }
-      if (strike <= atmStrike && peOi > maxPeOi) {
+      if (peOi !== null && strike <= atmStrike && peOi > maxPeOi) {
         maxPeOi = peOi;
         supportStrike = strike;
       }
 
-      const ceGreeks = IndicatorService.calculateOptionGreeks({
-        spot,
-        strike,
-        expiry: underlying.nearestExpiry,
-        ltp: ceLtp,
-        optionType: 'CE',
-        fallbackIvPercent: this.indiaVix,
-      });
-      const peGreeks = IndicatorService.calculateOptionGreeks({
-        spot,
-        strike,
-        expiry: underlying.nearestExpiry,
-        ltp: peLtp,
-        optionType: 'PE',
-        fallbackIvPercent: this.indiaVix,
-      });
+      const ceGreeks = ceLtp !== null && ceLtp > 0
+        ? IndicatorService.calculateOptionGreeks({
+            spot,
+            strike,
+            expiry: underlying.nearestExpiry,
+            ltp: ceLtp,
+            optionType: 'CE',
+            fallbackIvPercent: this.indiaVix,
+          })
+        : null;
+      const peGreeks = peLtp !== null && peLtp > 0
+        ? IndicatorService.calculateOptionGreeks({
+            spot,
+            strike,
+            expiry: underlying.nearestExpiry,
+            ltp: peLtp,
+            optionType: 'PE',
+            fallbackIvPercent: this.indiaVix,
+          })
+        : null;
 
-      totalCeOi += ceOi;
-      totalPeOi += peOi;
-      totalCeVolume += ceVol;
-      totalPeVolume += peVol;
-
-      const isMock = this.activeProvider === 'mock';
+      totalCeOi += ceOi || 0;
+      totalPeOi += peOi || 0;
+      totalCeVolume += ceVol || 0;
+      totalPeVolume += peVol || 0;
 
       rows.push({
         strike,
@@ -1631,22 +1734,22 @@ class BrokerService {
           ltp: ceLtp,
           change: ceChange,
           changePercent: ceChangePct,
-          open: ceTick?.open ?? Number((ceLtp * 1.05).toFixed(2)),
-          high: ceTick?.high ?? Number((ceLtp * 1.18).toFixed(2)),
-          low: ceTick?.low ?? Number((ceLtp * 0.88).toFixed(2)),
-          prevClose: ceTick?.prevClose ?? calcCePrev,
-          bid: ceTick?.bidPrice ?? Number((ceLtp - 0.25).toFixed(2)),
-          ask: ceTick?.askPrice ?? Number((ceLtp + 0.25).toFixed(2)),
+          open: ceTick?.open ?? (isMock && ceLtp !== null ? Number((ceLtp * 1.05).toFixed(2)) : null),
+          high: ceTick?.high ?? (isMock && ceLtp !== null ? Number((ceLtp * 1.18).toFixed(2)) : null),
+          low: ceTick?.low ?? (isMock && ceLtp !== null ? Number((ceLtp * 0.88).toFixed(2)) : null),
+          prevClose: ceTick?.prevClose ?? (isMock ? calcCePrev : null),
+          bid: ceTick?.bidPrice ?? (isMock && ceLtp !== null ? Number((ceLtp - 0.25).toFixed(2)) : null),
+          ask: ceTick?.askPrice ?? (isMock && ceLtp !== null ? Number((ceLtp + 0.25).toFixed(2)) : null),
           volume: ceVol,
           oi: ceOi,
-          oiChange: ceTick?.oiChange ?? (isMock ? -3200 : 0),
-          iv: ceTick?.iv ?? ceGreeks.iv,
-          delta: ceTick?.delta ?? ceGreeks.delta,
-          theta: ceTick?.theta ?? ceGreeks.theta,
-          gamma: ceTick?.gamma ?? ceGreeks.gamma,
-          vega: ceTick?.vega ?? ceGreeks.vega,
+          oiChange: ceTick?.oiChange ?? (isMock ? -3200 : null),
+          iv: ceTick?.iv ?? ceGreeks?.iv ?? null,
+          delta: ceTick?.delta ?? ceGreeks?.delta ?? null,
+          theta: ceTick?.theta ?? ceGreeks?.theta ?? null,
+          gamma: ceTick?.gamma ?? ceGreeks?.gamma ?? null,
+          vega: ceTick?.vega ?? ceGreeks?.vega ?? null,
           lastUpdate: ceTick?.receivedTimestamp ?? this.lastUpdate,
-          isStale: false,
+          isStale: ceLtp === null,
         },
         pe: {
           instrumentKey: peTick?.instrumentKey || `NIFTY_${strike}_PE`,
@@ -1658,22 +1761,22 @@ class BrokerService {
           ltp: peLtp,
           change: peChange,
           changePercent: peChangePct,
-          open: peTick?.open ?? Number((peLtp * 0.96).toFixed(2)),
-          high: peTick?.high ?? Number((peLtp * 1.15).toFixed(2)),
-          low: peTick?.low ?? Number((peLtp * 0.85).toFixed(2)),
-          prevClose: peTick?.prevClose ?? calcPePrev,
-          bid: peTick?.bidPrice ?? Number((peLtp - 0.25).toFixed(2)),
-          ask: peTick?.askPrice ?? Number((peLtp + 0.25).toFixed(2)),
+          open: peTick?.open ?? (isMock && peLtp !== null ? Number((peLtp * 0.96).toFixed(2)) : null),
+          high: peTick?.high ?? (isMock && peLtp !== null ? Number((peLtp * 1.15).toFixed(2)) : null),
+          low: peTick?.low ?? (isMock && peLtp !== null ? Number((peLtp * 0.85).toFixed(2)) : null),
+          prevClose: peTick?.prevClose ?? (isMock ? calcPePrev : null),
+          bid: peTick?.bidPrice ?? (isMock && peLtp !== null ? Number((peLtp - 0.25).toFixed(2)) : null),
+          ask: peTick?.askPrice ?? (isMock && peLtp !== null ? Number((peLtp + 0.25).toFixed(2)) : null),
           volume: peVol,
           oi: peOi,
-          oiChange: peTick?.oiChange ?? (isMock ? 1800 : 0),
-          iv: peTick?.iv ?? peGreeks.iv,
-          delta: peTick?.delta ?? peGreeks.delta,
-          theta: peTick?.theta ?? peGreeks.theta,
-          gamma: peTick?.gamma ?? peGreeks.gamma,
-          vega: peTick?.vega ?? peGreeks.vega,
+          oiChange: peTick?.oiChange ?? (isMock ? 1800 : null),
+          iv: peTick?.iv ?? peGreeks?.iv ?? null,
+          delta: peTick?.delta ?? peGreeks?.delta ?? null,
+          theta: peTick?.theta ?? peGreeks?.theta ?? null,
+          gamma: peTick?.gamma ?? peGreeks?.gamma ?? null,
+          vega: peTick?.vega ?? peGreeks?.vega ?? null,
           lastUpdate: peTick?.receivedTimestamp ?? this.lastUpdate,
-          isStale: false,
+          isStale: peLtp === null,
         }
       });
     }
@@ -1707,20 +1810,29 @@ class BrokerService {
 
   private findContractTick(strike: number, type: 'CE' | 'PE', expiry: string): NormalizedMarketTick | undefined {
     const exp = expiry || this.selectedExpiry;
-    for (const tick of this.ticksMap.values()) {
-      if (tick.strike === strike && tick.optionType === type) {
-        if (!tick.expiry || tick.expiry === exp || tick.expiry === angelToIsoExpiry(exp) || tick.expiry === isoToAngelExpiry(exp)) {
-          return tick;
-        }
-      }
+    const isoExp = exp.includes('-') ? exp : angelToIsoExpiry(exp);
+
+    const directExpiryKey = `NIFTY_${strike}_${type}_${isoExp}`;
+    if (this.ticksMap.has(directExpiryKey)) {
+      return this.ticksMap.get(directExpiryKey);
     }
+
+    const angelContract = angelScripService.getContract(strike, type, exp);
+    if (angelContract && this.ticksMap.has(angelContract.token)) {
+      return this.ticksMap.get(angelContract.token);
+    }
+
     const contract = this.instrumentService.findContract(strike, type, exp);
     if (contract && this.ticksMap.has(contract.token)) {
       return this.ticksMap.get(contract.token);
     }
-    const angelContract = angelScripService.getContract(strike, type, exp);
-    if (angelContract && this.ticksMap.has(angelContract.token)) {
-      return this.ticksMap.get(angelContract.token);
+
+    for (const tick of this.ticksMap.values()) {
+      if (tick.strike === strike && tick.optionType === type && tick.expiry) {
+        if (tick.expiry === exp || tick.expiry === isoExp || tick.expiry === isoToAngelExpiry(isoExp)) {
+          return tick;
+        }
+      }
     }
     return undefined;
   }

@@ -41,45 +41,16 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
   const [selectedPrediction, setSelectedPrediction] = useState<StrikePrediction | null>(null);
   const [showAlertsModal, setShowAlertsModal] = useState<boolean>(false);
   const [activeAlerts, setActiveAlerts] = useState<LiveAlert[]>(() => alertManager.getAllAlerts());
-  const [lastToast, setLastToast] = useState<{ title: string; message: string; type: 'success' | 'warning' | 'info' } | null>(null);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() => {
     return typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default';
   });
 
-  // Subscribe to alertManager updates
+  // Subscribe to alertManager updates (tick & reversal evaluation runs globally in App.tsx)
   useEffect(() => {
-    return alertManager.subscribe((alerts, notif) => {
+    return alertManager.subscribe((alerts) => {
       setActiveAlerts([...alerts]);
-      if (notif) {
-        setLastToast(notif);
-        const timer = setTimeout(() => {
-          setLastToast(null);
-        }, 6500);
-        return () => clearTimeout(timer);
-      }
     });
   }, []);
-
-  // Real-time tick & spot reversal evaluation across all active alerts
-  useEffect(() => {
-    if (!optionChain?.rows) return;
-    for (const row of optionChain.rows) {
-      if (row.ce?.ltp) {
-        alertManager.evaluateTick(row.strike, 'CE', row.ce.ltp);
-      }
-      if (row.pe?.ltp) {
-        alertManager.evaluateTick(row.strike, 'PE', row.pe.ltp);
-      }
-    }
-    if (underlying?.spotPrice) {
-      alertManager.evaluateSpotReversal({
-        spotPrice: underlying.spotPrice,
-        vwap: indicators?.vwap ?? null,
-        ema9: indicators?.ema9 ?? null,
-        macdHist: indicators?.macd?.histogram ?? null,
-      });
-    }
-  }, [optionChain, underlying, indicators]);
 
   // Generate predictions dynamically from real-time option chain & indicators
   const { predictions, summary } = useMemo(() => {
@@ -233,44 +204,6 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
 
   return (
     <div className="p-2 sm:p-4 space-y-4 font-mono max-w-7xl mx-auto relative">
-      {/* ========================================================================= */}
-      {/* FLOATING REAL-TIME ALERT TOAST NOTIFICATION                               */}
-      {/* ========================================================================= */}
-      {lastToast && (
-        <div className="fixed top-16 right-4 z-50 max-w-md w-full animate-bounce shadow-2xl">
-          <div className={`p-4 rounded-2xl border-2 shadow-2xl flex items-start gap-3.5 transition-all ${lastToast.type === 'success'
-            ? 'bg-white dark:bg-slate-900 border-emerald-500 shadow-emerald-500/20'
-            : lastToast.type === 'warning'
-              ? 'bg-white dark:bg-slate-900 border-rose-500 shadow-rose-500/20'
-              : 'bg-white dark:bg-slate-900 border-blue-500 dark:border-blue-400 shadow-blue-500/20'
-            }`}>
-            <div className={`p-2.5 rounded-xl shrink-0 ${lastToast.type === 'success'
-              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-              : lastToast.type === 'warning'
-                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-              }`}>
-              <BellRing className="h-5 w-5 animate-pulse" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="font-extrabold text-sm text-slate-900 dark:text-white tracking-tight">
-                {lastToast.title}
-              </div>
-              <div className="text-xs text-slate-700 dark:text-slate-300 mt-1 leading-relaxed font-medium">
-                {lastToast.message}
-              </div>
-            </div>
-            <button
-              onClick={() => setLastToast(null)}
-              className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 text-base font-bold rounded-lg transition-colors cursor-pointer"
-              title="Dismiss notification"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* ========================================================================= */}
       {/* 1. MARKET PREDICTION HERO RADAR                                           */}
       {/* ========================================================================= */}

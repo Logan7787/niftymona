@@ -6,7 +6,9 @@ function requestAngelQuote(apiKey, jwtToken, payload, publicIp, target = 'quote'
     const cleanJwt = String(jwtToken || '').replace(/^bearer\s+/i, '').trim();
     const url = target === 'candle'
       ? 'https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData'
-      : 'https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote';
+      : target === 'searchscrip'
+        ? 'https://apiconnect.angelone.in/rest/secure/angelbroking/order/v1/searchScrip'
+        : 'https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote';
 
     const headers = {
       'Content-Type': 'application/json',

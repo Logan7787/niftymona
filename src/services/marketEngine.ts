@@ -3,8 +3,8 @@
 // Runs directly in browser/client or serverless environment without extra servers
 // ==============================================================================
 
-import { 
-  Candle, Moneyness, OptionType, UnderlyingSnapshot, OptionChainSnapshot, 
+import {
+  Candle, Moneyness, OptionType, UnderlyingSnapshot, OptionChainSnapshot,
   OptionChainRow, TechnicalIndicatorData, SignalOutput, SignalRuleResult,
   PaperAccountSummary, PaperTradeOrder
 } from '../types/market';
@@ -71,8 +71,8 @@ export class InstrumentService {
   }
 
   public static getSelectedStrikesWindow(
-    atmStrike: number, 
-    availableStrikes: number[], 
+    atmStrike: number,
+    availableStrikes: number[],
     rangeCount: number = 10
   ): number[] {
     const sorted = [...new Set(availableStrikes)].sort((a, b) => a - b);
@@ -234,7 +234,7 @@ export class IndicatorService {
         const ist = new Date(d.getTime() + 5.5 * 3600 * 1000);
         return ist.toISOString().slice(0, 10);
       }
-    } catch {}
+    } catch { }
     return '';
   }
 
@@ -405,7 +405,7 @@ export class IndicatorService {
   }
 
   public static computeIndicatorSnapshot(
-    candles: Candle[], 
+    candles: Candle[],
     timeframe: '1m' | '3m' | '5m' | '15m' = '5m',
     prevClose: number = 0,
     symbol: string = 'NIFTY 50'
@@ -471,67 +471,155 @@ export class SignalService {
   }): SignalOutput {
     const ind = input.indicators;
     const price = input.underlyingPrice;
-    const pcr = input.chain.oiPcr;
+    const pcr = input.chain.oiPcr || 1.0;
+    const ema9 = ind?.ema9 ?? null;
+    const ema20 = ind?.ema20 ?? null;
+    const vwap = ind?.vwap ?? null;
+    const rsi = ind?.rsi14 ?? null;
+    const macdHist = ind?.macd?.histogram ?? null;
 
-    const rules: SignalRuleResult[] = [
-      { 
-        name: 'EMA Trend Alignment', 
-        description: 'EMA 9 is above EMA 20 confirming trend',
-        passed: (ind?.ema9 != null && ind?.ema20 != null) ? ind.ema9 > ind.ema20 : false, 
-        actualValue: `EMA9: ${ind?.ema9 ?? 0}, EMA20: ${ind?.ema20 ?? 0}`,
-        requiredCondition: 'EMA 9 > EMA 20'
+    const bullishRules: SignalRuleResult[] = [
+      {
+        name: 'EMA Trend Alignment (Bullish)',
+        description: 'EMA 9 > EMA 20 and Spot >= EMA 9',
+        passed: ema9 != null && ema20 != null ? ema9 > ema20 && price >= ema9 : false,
+        actualValue: `Spot: ${price.toFixed(1)}, EMA9: ${ema9 ?? 0}, EMA20: ${ema20 ?? 0}`,
+        requiredCondition: 'EMA9 > EMA20 & Spot >= EMA9',
       },
-      { 
-        name: 'VWAP Intraday Bias', 
-        description: 'Spot price is trading above intraday VWAP',
-        passed: (ind?.vwap != null) ? price > ind.vwap : false, 
-        actualValue: `Price: ${price}, VWAP: ${ind?.vwap ?? 0}`,
-        requiredCondition: 'Price > VWAP'
+      {
+        name: 'VWAP Intraday Bias (Bullish)',
+        description: 'Spot price trading above intraday VWAP',
+        passed: vwap != null && vwap > 0 ? price > vwap : false,
+        actualValue: `Spot: ${price.toFixed(1)}, VWAP: ${vwap ?? 0}`,
+        requiredCondition: 'Spot > VWAP',
       },
-      { 
-        name: 'Wilder RSI (14) Zone', 
-        description: 'RSI is in healthy bullish momentum zone (50-70)',
-        passed: (ind?.rsi14 != null) ? ind.rsi14 >= 50 && ind.rsi14 <= 70 : false, 
-        actualValue: `RSI: ${ind?.rsi14 ?? 50}`,
-        requiredCondition: '50 <= RSI <= 70'
+      {
+        name: 'RSI Momentum Zone (Bullish)',
+        description: 'RSI in healthy bullish trend zone (51–72)',
+        passed: rsi != null ? rsi >= 51 && rsi <= 72 : false,
+        actualValue: `RSI(14): ${rsi ?? 50}`,
+        requiredCondition: '51 <= RSI <= 72',
       },
-      { 
-        name: 'Put-Call Ratio (PCR)', 
-        description: 'OI PCR indicates put writing support (>= 1.05)',
-        passed: pcr >= 1.05, 
+      {
+        name: 'Put-Call Ratio Support',
+        description: 'OI PCR shows put writing floor (>= 1.05)',
+        passed: pcr >= 1.05,
         actualValue: `OI PCR: ${pcr}`,
-        requiredCondition: 'PCR >= 1.05'
+        requiredCondition: 'PCR >= 1.05',
       },
-      { 
-        name: 'MACD Momentum', 
+      {
+        name: 'MACD Momentum (Bullish)',
         description: 'MACD histogram is positive',
-        passed: (ind?.macd?.histogram != null) ? ind.macd.histogram > 0 : false, 
-        actualValue: `MACD Hist: ${ind?.macd?.histogram ?? 0}`,
-        requiredCondition: 'Histogram > 0'
+        passed: macdHist != null ? macdHist > 0 : false,
+        actualValue: `MACD Hist: ${macdHist ?? 0}`,
+        requiredCondition: 'Histogram > 0',
       },
     ];
 
-    const rulesPassed = rules.filter(r => r.passed);
-    const rulesFailed = rules.filter(r => !r.passed);
+    const bearishRules: SignalRuleResult[] = [
+      {
+        name: 'EMA Trend Alignment (Bearish)',
+        description: 'EMA 9 < EMA 20 and Spot <= EMA 9',
+        passed: ema9 != null && ema20 != null ? ema9 < ema20 && price <= ema9 : false,
+        actualValue: `Spot: ${price.toFixed(1)}, EMA9: ${ema9 ?? 0}, EMA20: ${ema20 ?? 0}`,
+        requiredCondition: 'EMA9 < EMA20 & Spot <= EMA9',
+      },
+      {
+        name: 'VWAP Intraday Bias (Bearish)',
+        description: 'Spot price trading below intraday VWAP',
+        passed: vwap != null && vwap > 0 ? price < vwap : false,
+        actualValue: `Spot: ${price.toFixed(1)}, VWAP: ${vwap ?? 0}`,
+        requiredCondition: 'Spot < VWAP',
+      },
+      {
+        name: 'RSI Momentum Zone (Bearish)',
+        description: 'RSI in healthy bearish trend zone (28–49)',
+        passed: rsi != null ? rsi >= 28 && rsi <= 49 : false,
+        actualValue: `RSI(14): ${rsi ?? 50}`,
+        requiredCondition: '28 <= RSI <= 49',
+      },
+      {
+        name: 'Put-Call Ratio Resistance',
+        description: 'OI PCR shows call writing ceiling (<= 0.90)',
+        passed: pcr <= 0.90,
+        actualValue: `OI PCR: ${pcr}`,
+        requiredCondition: 'PCR <= 0.90',
+      },
+      {
+        name: 'MACD Momentum (Bearish)',
+        description: 'MACD histogram is negative',
+        passed: macdHist != null ? macdHist < 0 : false,
+        actualValue: `MACD Hist: ${macdHist ?? 0}`,
+        requiredCondition: 'Histogram < 0',
+      },
+    ];
+
+    const bullPassedCount = bullishRules.filter(r => r.passed).length;
+    const bearPassedCount = bearishRules.filter(r => r.passed).length;
 
     let direction: 'BULLISH_BIAS' | 'BEARISH_BIAS' | 'NEUTRAL' | 'WATCHLIST_ALERT' = 'NEUTRAL';
-    if (rulesPassed.length >= 4) {
+    let activeRules = bullishRules;
+
+    if (bullPassedCount >= 4 && bullPassedCount > bearPassedCount) {
       direction = 'BULLISH_BIAS';
-    } else if (rulesPassed.length <= 1) {
+      activeRules = bullishRules;
+    } else if (bearPassedCount >= 4 && bearPassedCount > bullPassedCount) {
       direction = 'BEARISH_BIAS';
-    } else if (rulesPassed.length === 3) {
+      activeRules = bearishRules;
+    } else if (bullPassedCount === 3 && bearPassedCount <= 1 && vwap != null && price > vwap) {
       direction = 'BULLISH_BIAS';
+      activeRules = bullishRules;
+    } else if (bearPassedCount === 3 && bullPassedCount <= 1 && vwap != null && price < vwap) {
+      direction = 'BEARISH_BIAS';
+      activeRules = bearishRules;
     } else {
       direction = 'NEUTRAL';
+      activeRules = bearPassedCount > bullPassedCount ? bearishRules : bullishRules;
     }
 
-    const recType = direction === 'BULLISH_BIAS' ? 'CE' : direction === 'BEARISH_BIAS' ? 'PE' : 'CE';
-    const recStrike = input.atmStrike;
-    const suggestedContract = `NIFTY ${recStrike} ${recType}`;
-    const atmRow = input.chain.rows.find(r => r.strike === recStrike);
-    const liveAtmLtp = (recType === 'CE' ? atmRow?.ce?.ltp : atmRow?.pe?.ltp) || 110.5;
-    const sl = Number((price * (direction === 'BULLISH_BIAS' ? 0.995 : 1.005)).toFixed(2));
-    const target = Number((price * (direction === 'BULLISH_BIAS' ? 1.012 : 0.988)).toFixed(2));
+    const rulesPassed = activeRules.filter(r => r.passed);
+    const rulesFailed = activeRules.filter(r => !r.passed);
+
+    const recType: OptionType = direction === 'BEARISH_BIAS' ? 'PE' : 'CE';
+    // Prefer 1-step ITM if live-quoted, else ATM
+    const itmStrike = recType === 'CE' ? input.atmStrike - 50 : input.atmStrike + 50;
+    const itmRow = input.chain.rows.find(r => r.strike === itmStrike);
+    const atmRow = input.chain.rows.find(r => r.strike === input.atmStrike);
+    const useItm = Boolean(
+      (recType === 'CE' ? itmRow?.ce?.ltp : itmRow?.pe?.ltp) &&
+      (recType === 'CE' ? itmRow!.ce.ltp! > 0 : itmRow!.pe.ltp! > 0)
+    );
+    const recStrike = useItm ? itmStrike : input.atmStrike;
+    const chosenContract = useItm
+      ? (recType === 'CE' ? itmRow?.ce : itmRow?.pe)
+      : (recType === 'CE' ? atmRow?.ce : atmRow?.pe);
+
+    const liveOptionLtp = Number((chosenContract?.ltp || 0).toFixed(2));
+    const delta = Math.max(0.35, Math.min(0.85, Math.abs(chosenContract?.delta || 0.55)));
+    const atr = Math.max(18, Math.min(85, ind?.atr14 && ind.atr14 > 0 ? ind.atr14 : price * 0.0013));
+
+    let optTarget = 0;
+    let optSl = 0;
+    let rrText = 'N/A';
+
+    if (liveOptionLtp > 0) {
+      const rawSlPts = atr * 1.05 * delta;
+      const slPts = Math.min(liveOptionLtp * 0.14, Math.max(liveOptionLtp * 0.08, rawSlPts));
+      const t1Pts = Math.max(slPts * 1.5, atr * 1.75 * delta);
+      optTarget = Number((liveOptionLtp + t1Pts).toFixed(2));
+      optSl = Number(Math.max(0.5, liveOptionLtp - slPts).toFixed(2));
+      rrText = `1 : ${(t1Pts / Math.max(0.5, slPts)).toFixed(1)}`;
+    }
+
+    const spotInvalidation = vwap && vwap > 0
+      ? Number((direction === 'BEARISH_BIAS' ? Math.max(vwap, price + Math.min(30, atr)) : Math.min(vwap, price - Math.min(30, atr))).toFixed(1))
+      : Number((direction === 'BEARISH_BIAS' ? price + 25 : price - 25).toFixed(1));
+
+    const suggestedContract = direction === 'NEUTRAL'
+      ? `WAIT (${input.atmStrike} ATM)`
+      : `NIFTY ${recStrike} ${recType}`;
+
+    const confidence = Math.round((Math.max(bullPassedCount, bearPassedCount) / 5) * 90);
 
     return {
       id: `sig_${Date.now()}`,
@@ -541,26 +629,31 @@ export class SignalService {
       atmStrike: recStrike,
       expiry: input.expiry,
       suggestedContract,
-      contractLtp: liveAtmLtp,
-      targetPrice: target,
-      stopLossPrice: sl,
-      riskRewardRatio: '1:2.4',
+      optionType: recType,
+      contractLtp: liveOptionLtp,
+      targetPrice: optTarget,
+      stopLossPrice: optSl,
+      spotInvalidation,
+      confidence,
+      riskRewardRatio: rrText,
       indicators: {
-        ema9: ind?.ema9 ?? null,
-        ema20: ind?.ema20 ?? null,
-        vwap: ind?.vwap ?? null,
-        rsi: ind?.rsi14 ?? null,
-        macdHist: ind?.macd?.histogram ?? null,
+        ema9,
+        ema20,
+        vwap,
+        rsi,
+        macdHist,
         pcr,
       },
       rulesPassed,
       rulesFailed,
-      primaryReason: direction === 'BULLISH_BIAS' 
-        ? `Bullish bias: ${rulesPassed.length}/5 criteria passed above VWAP (${ind?.vwap ?? 0})`
+      primaryReason: direction === 'BULLISH_BIAS'
+        ? `Confirmed Bullish setup (${rulesPassed.length}/5 rules passed): Spot above VWAP (₹${vwap?.toFixed(1) ?? 0}) & EMA9 > EMA20.`
         : direction === 'BEARISH_BIAS'
-        ? `Bearish bias: ${rulesFailed.length}/5 criteria failed below key technical support`
-        : 'Neutral consolidation around ATM strike',
-      invalidatingConditions: `Reversal of spot price beyond Stop-Loss ${sl} or sharp PCR shift below 0.85`,
+          ? `Confirmed Bearish setup (${rulesPassed.length}/5 rules passed): Spot below VWAP (₹${vwap?.toFixed(1) ?? 0}) & EMA9 < EMA20.`
+          : `No-Trade / Chop (${bullPassedCount} Bull / ${bearPassedCount} Bear rules). Wait for clean VWAP + EMA breakout.`,
+      invalidatingConditions: direction === 'BEARISH_BIAS'
+        ? `Exit PE immediately if NIFTY Spot closes above ₹${spotInvalidation} (VWAP/EMA9 reclaim) or option hits ₹${optSl}.`
+        : `Exit CE immediately if NIFTY Spot closes below ₹${spotInvalidation} (VWAP/EMA9 breakdown) or option hits ₹${optSl}.`,
       dataFreshness: input.feedFreshness === 'LIVE' ? 'LIVE' : 'SIMULATED',
     };
   }
@@ -589,7 +682,7 @@ export class PaperTradingService {
         this.openPositions = parsed.openPositions ?? [];
         this.tradeHistory = parsed.tradeHistory ?? [];
       }
-    } catch {}
+    } catch { }
   }
 
   private saveState(): void {
@@ -601,7 +694,7 @@ export class PaperTradingService {
         tradeHistory: this.tradeHistory,
       };
       localStorage.setItem('nifty_paper_trading', JSON.stringify(data));
-    } catch {}
+    } catch { }
   }
 
   public getAccount(): PaperAccountSummary {
