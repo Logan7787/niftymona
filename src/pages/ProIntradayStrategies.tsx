@@ -12,8 +12,8 @@ import {
   IntradayStrategyEngine, StrategyStatus
 } from '../services/intradayStrategyEngine';
 import {
-  Lightbulb, ShieldCheck, ShieldAlert, TrendingUp, TrendingDown,
-  Calculator, CheckCircle2, AlertTriangle, Clock, Target, Compass
+  Lightbulb, ShieldCheck, Calculator, CheckCircle2,
+  Layers, Gauge, History, TrendingUp, TrendingDown
 } from 'lucide-react';
 
 interface ProIntradayStrategiesProps {
@@ -100,7 +100,7 @@ export const ProIntradayStrategies: React.FC<ProIntradayStrategiesProps> = ({
                 </span>
               </h1>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                4 institutional NIFTY 50 option setups + Expiry Pin Shield + Safe Lot-Size Calculator (does not affect other tabs).
+                15m+5m Multi-Timeframe Confluence, Defined-Risk Debit Spreads, Daily Exhaustion Meter, Profit Ladder &amp; Candle Replay.
               </p>
             </div>
           </div>
@@ -156,7 +156,146 @@ export const ProIntradayStrategies: React.FC<ProIntradayStrategiesProps> = ({
       </div>
 
       {/* =================================================================== */}
-      {/* 2. 4 BATTLE-TESTED NIFTY INTRADAY OPTION STRATEGIES                 */}
+      {/* 2. MULTI-TIMEFRAME CONFLUENCE (15m + 5m) & DAILY EXHAUSTION METER   */}
+      {/* =================================================================== */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* MTF Confluence */}
+        <div className="rounded-xl border border-terminal-800 bg-terminal-900/95 p-4 shadow-lg space-y-3">
+          <div className="flex items-center justify-between border-b border-terminal-800 pb-2.5">
+            <span className="text-xs font-extrabold uppercase text-slate-900 dark:text-white flex items-center gap-2">
+              <Layers className="h-4 w-4 text-blue-500" />
+              15m + 5m Multi-Timeframe Filter
+            </span>
+            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+              report.mtf.aligned
+                ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                : 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+            }`}>
+              {report.mtf.aligned ? 'ALIGNED' : 'UNALIGNED'}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-xs text-center">
+            <div className="p-2.5 rounded-lg bg-terminal-850 border border-terminal-700/80">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">5m ENTRY TREND</span>
+              <span className={`font-extrabold ${report.mtf.trend5m === 'BULLISH' ? 'text-emerald-500' : report.mtf.trend5m === 'BEARISH' ? 'text-rose-500' : 'text-amber-500'}`}>
+                {report.mtf.trend5m}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-terminal-850 border border-terminal-700/80">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">15m BIG TREND</span>
+              <span className={`font-extrabold ${report.mtf.trend15m === 'BULLISH' ? 'text-emerald-500' : report.mtf.trend15m === 'BEARISH' ? 'text-rose-500' : 'text-amber-500'}`}>
+                {report.mtf.trend15m}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-terminal-850 border border-terminal-700/80">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">15m RSI(14)</span>
+              <span className="font-extrabold text-slate-900 dark:text-white">{report.mtf.rsi15m.toFixed(1)}</span>
+            </div>
+          </div>
+          <div className="text-[11px] text-slate-700 dark:text-slate-300 font-semibold">
+            {report.mtf.verdictText} (15m EMA 9/20: {report.mtf.ema9_15m.toFixed(0)} / {report.mtf.ema20_15m.toFixed(0)})
+          </div>
+        </div>
+
+        {/* Straddle Expected-Move & Exhaustion Meter */}
+        <div className="rounded-xl border border-terminal-800 bg-terminal-900/95 p-4 shadow-lg space-y-3">
+          <div className="flex items-center justify-between border-b border-terminal-800 pb-2.5">
+            <span className="text-xs font-extrabold uppercase text-slate-900 dark:text-white flex items-center gap-2">
+              <Gauge className="h-4 w-4 text-purple-500" />
+              ATM Straddle Expected-Move &amp; Exhaustion Meter
+            </span>
+            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+              report.exhaustion.isExhausted
+                ? 'bg-rose-500/20 text-rose-500'
+                : 'bg-emerald-500/20 text-emerald-500'
+            }`}>
+              {report.exhaustion.rangeUsedPercent}% USED
+            </span>
+          </div>
+          <div className="h-2.5 w-full bg-terminal-850 rounded-full overflow-hidden border border-terminal-700">
+            <div
+              className={`h-full transition-all ${
+                report.exhaustion.isExhausted ? 'bg-rose-500' : report.exhaustion.rangeUsedPercent >= 60 ? 'bg-amber-500' : 'bg-emerald-500'
+              }`}
+              style={{ width: `${Math.min(100, report.exhaustion.rangeUsedPercent)}%` }}
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+            <div>ATM Straddle: <strong className="text-slate-900 dark:text-white">₹{report.exhaustion.straddlePremium}</strong></div>
+            <div>Implied Move: <strong className="text-blue-500">±{report.exhaustion.impliedDailyMovePts} pts</strong></div>
+            <div>Today Range: <strong className="text-slate-900 dark:text-white">{report.exhaustion.dayRangeUsedPts} pts</strong></div>
+          </div>
+          <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+            {report.exhaustion.statusLabel}
+          </div>
+        </div>
+      </div>
+
+      {/* =================================================================== */}
+      {/* 3. DEFINED-RISK VERTICAL DEBIT SPREADS (EXPIRY & VOLATILITY SHIELD) */}
+      {/* =================================================================== */}
+      <div className="rounded-xl border border-terminal-800 bg-terminal-900/95 p-5 shadow-xl space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-terminal-800">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-emerald-500" />
+              Defined-Risk Vertical Debit Spreads (Cuts Loss &amp; Theta by ~35–50%)
+            </h3>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              Buy 1-step ITM + Sell 2-step OTM simultaneously — caps max loss even on sudden market crashes.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {report.spreads.map((sp) => (
+            <div key={sp.id} className="p-4 rounded-xl bg-terminal-850 border border-terminal-700/80 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  {sp.id.includes('bull') ? <TrendingUp className="h-4 w-4 text-emerald-500" /> : <TrendingDown className="h-4 w-4 text-rose-500" />}
+                  {sp.name}
+                </span>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${sp.id.includes('bull') ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'}`}>
+                  {sp.riskReward}
+                </span>
+              </div>
+
+              <div className="space-y-1 text-[11px]">
+                <div className="flex justify-between">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{sp.buyLegSymbol}</span>
+                  <span className="font-bold text-slate-900 dark:text-white">{sp.buyLegLtp !== null ? `₹${sp.buyLegLtp.toFixed(2)}` : 'Waiting quote'}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-rose-600 dark:text-rose-400 font-semibold">{sp.sellLegSymbol}</span>
+                  <span className="font-bold text-slate-900 dark:text-white">{sp.sellLegLtp !== null ? `-₹${sp.sellLegLtp.toFixed(2)}` : 'Waiting quote'}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-terminal-700 text-center text-[11px]">
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">MAX LOSS (1 LOT)</span>
+                  <span className="font-extrabold text-rose-500">{sp.maxLossPerLot !== null ? `₹${sp.maxLossPerLot.toLocaleString('en-IN')}` : '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">MAX PROFIT (1 LOT)</span>
+                  <span className="font-extrabold text-emerald-500">{sp.maxProfitPerLot !== null ? `₹${sp.maxProfitPerLot.toLocaleString('en-IN')}` : '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">BREAKEVEN SPOT</span>
+                  <span className="font-extrabold text-blue-500">{sp.breakevenSpot ? `₹${sp.breakevenSpot}` : '—'}</span>
+                </div>
+              </div>
+
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                ✓ {sp.thetaBenefit} (Spread width: {sp.spreadWidth} pts)
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* =================================================================== */}
+      {/* 4. 4 BATTLE-TESTED STRATEGIES WITH 3-STEP PROFIT LADDER             */}
       {/* =================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {report.strategies.map((st) => (
@@ -204,11 +343,17 @@ export const ProIntradayStrategies: React.FC<ProIntradayStrategiesProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1.5 text-[11px] text-slate-700 dark:text-slate-300">
+              {/* 3-Step Profit-Lock Ladder */}
+              <div className="p-2.5 rounded-lg bg-terminal-850/80 border border-terminal-700/80 space-y-1 text-[10px]">
+                <div className="font-bold text-blue-500 uppercase">3-Step Profit-Lock &amp; Time-Stop Ladder</div>
+                <div className="text-slate-700 dark:text-slate-300"><strong>1. {st.profitLadder.step1Trigger}:</strong> {st.profitLadder.step1Rule}</div>
+                <div className="text-slate-700 dark:text-slate-300"><strong>2. {st.profitLadder.step2Trigger}:</strong> {st.profitLadder.step2Rule}</div>
+                <div className="text-amber-600 dark:text-amber-400"><strong>3. Time-Stop:</strong> {st.profitLadder.timeStopRule}</div>
+              </div>
+
+              <div className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300">
                 <div><strong className="text-blue-600 dark:text-blue-400">Entry Rule:</strong> {st.entryTrigger}</div>
                 <div><strong className="text-rose-600 dark:text-rose-400">Spot Invalidation:</strong> {st.spotStopLoss}</div>
-                <div><strong className="text-emerald-600 dark:text-emerald-400">Why It Protects Capital:</strong> {st.whyItWorks}</div>
-                <div><strong className="text-amber-600 dark:text-amber-400">Hold Rule:</strong> {st.holdingRule}</div>
               </div>
             </div>
 
@@ -220,16 +365,78 @@ export const ProIntradayStrategies: React.FC<ProIntradayStrategiesProps> = ({
       </div>
 
       {/* =================================================================== */}
-      {/* 3. SAFE LOT-SIZE CALCULATOR & CAPITAL PROTECTION PLAYBOOK           */}
+      {/* 5. CANDLE STRATEGY REPLAY BACKTESTER & SAFE LOT-SIZE CALCULATOR     */}
       {/* =================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Recent 5m Candle Replay Backtester */}
+        <div className="rounded-xl border border-terminal-800 bg-terminal-900/95 p-5 shadow-xl space-y-3">
+          <div className="flex items-center justify-between pb-3 border-b border-terminal-800">
+            <div className="flex items-center gap-2">
+              <History className="h-5 w-5 text-blue-500" />
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase">
+                  Recent 5m Candle Replay Backtester
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Walk-forward simulation on loaded {report.backtest.candlesAnalyzed} 5m bars (1.0×ATR SL / 1.75×ATR Target)
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2 text-center text-xs">
+            <div className="p-2.5 rounded-lg bg-terminal-850 border border-terminal-700/80">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">SIGNALS</span>
+              <span className="font-extrabold text-slate-900 dark:text-white">{report.backtest.totalSignals}</span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-terminal-850 border border-terminal-700/80">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">WIN RATE</span>
+              <span className="font-extrabold text-emerald-500">{report.backtest.winRatePercent}%</span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-terminal-850 border border-terminal-700/80">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">PROFIT FACTOR</span>
+              <span className="font-extrabold text-blue-500">{report.backtest.profitFactor}</span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-terminal-850 border border-terminal-700/80">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 block">NET SPOT PTS</span>
+              <span className={`font-extrabold ${report.backtest.netSpotPoints >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                {report.backtest.netSpotPoints >= 0 ? '+' : ''}{report.backtest.netSpotPoints}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 text-[11px] max-h-48 overflow-y-auto">
+            {report.backtest.recentTrades.length === 0 ? (
+              <div className="py-6 text-center text-slate-500 italic">
+                Connect Angel One live feed to load 100+ real 5m intraday candles for replay stats.
+              </div>
+            ) : (
+              report.backtest.recentTrades.map((t, idx) => (
+                <div key={idx} className="flex items-center justify-between p-2 rounded bg-terminal-850 border border-terminal-700/70">
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-500">{t.timeLabel}</span>
+                    <span className={`font-bold ${t.side.includes('CE') ? 'text-emerald-500' : 'text-rose-500'}`}>{t.side}</span>
+                    <span className="text-slate-600 dark:text-slate-400">{t.entrySpot} → {t.exitSpot}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] text-slate-400">{t.outcome}</span>
+                    <span className={`font-extrabold ${t.pointsPnl >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                      {t.pointsPnl >= 0 ? '+' : ''}{t.pointsPnl} pts
+                    </span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
         {/* Safe Lot Size Calculator */}
         <div className="rounded-xl border border-terminal-800 bg-terminal-900/95 p-5 shadow-xl space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-terminal-800">
             <Calculator className="h-5 w-5 text-emerald-500" />
             <div>
               <h3 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase">
-                Safe Lot-Size & Max-Loss Guard (Stop Big Losses!)
+                Safe Lot-Size &amp; Max-Loss Guard (Stop Big Losses!)
               </h3>
               <p className="text-[11px] text-slate-600 dark:text-slate-400">
                 Calculate exact lot count BEFORE entering so a sudden SL never costs ₹6,600
@@ -299,41 +506,41 @@ export const ProIntradayStrategies: React.FC<ProIntradayStrategiesProps> = ({
             </div>
           </div>
         </div>
+      </div>
 
-        {/* Golden Intraday Rules */}
-        <div className="rounded-xl border border-terminal-800 bg-terminal-900/95 p-5 shadow-xl space-y-3">
-          <div className="flex items-center gap-2 pb-3 border-b border-terminal-800">
-            <ShieldCheck className="h-5 w-5 text-blue-500" />
-            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase">
-              6 Rules to Avoid ₹6,600 Expiry-Day Losses
-            </h3>
+      {/* Golden Intraday Rules */}
+      <div className="rounded-xl border border-terminal-800 bg-terminal-900/95 p-5 shadow-xl space-y-3">
+        <div className="flex items-center gap-2 pb-3 border-b border-terminal-800">
+          <ShieldCheck className="h-5 w-5 text-blue-500" />
+          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase">
+            6 Core Discipline Rules for Consistent NIFTY 50 Intraday Trading
+          </h3>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-700 dark:text-slate-300">
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+            <span><strong>Trade 1 Lot on Expiry Day:</strong> Weekly expiry gamma doubles option speed. Use Debit Spreads or 1 lot Deep ITM.</span>
           </div>
-
-          <div className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-              <span><strong>Trade 1 Lot on Expiry Day:</strong> Weekly expiry gamma doubles option speed. Two lots (130 qty) turning 50 pts against you equals ₹6,500 instantly.</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-              <span><strong>Buy Deep ITM (100–150 pts ITM), Not ATM after 11:30 AM:</strong> On expiry afternoon, ATM has zero intrinsic value and loses premium even if NIFTY pauses sideways.</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-              <span><strong>Respect Max-Pain Pin Zone:</strong> If NIFTY stays within ±40 pts of Max Pain on Tuesday, writers are pinning the market. Stay in cash.</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-              <span><strong>Use Spot VWAP as Hard Exit:</strong> Never wait for a deep option SL if NIFTY 5m closes across VWAP against your direction.</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-              <span><strong>2-Strike / 2-Loss Daily Rule:</strong> If 2 consecutive intraday trades hit SL, stop trading for the day to protect your week&apos;s profits.</span>
-            </div>
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-              <span><strong>Never Enter Before 9:25 AM or After 2:15 PM (Expiry):</strong> First 10 minutes and last 75 minutes on expiry have extreme spreads and fake spikes.</span>
-            </div>
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+            <span><strong>5m + 15m Must Agree:</strong> Never take a 5m Call/Put signal that conflicts with the 15m EMA trend.</span>
+          </div>
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+            <span><strong>Respect Exhaustion Meter:</strong> When &gt;85% of the ATM Straddle expected move is already done, skip breakouts.</span>
+          </div>
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+            <span><strong>Follow the 3-Step Ladder:</strong> Move SL to -4% at +10% gain, and to Breakeven after Target 1.</span>
+          </div>
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+            <span><strong>2-Loss Daily Circuit Breaker:</strong> Stop for the day after 2 consecutive SL hits — protects the whole week.</span>
+          </div>
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+            <span><strong>20–25 Min Time-Stop:</strong> If the option doesn&apos;t move into profit quickly, exit flat before Theta erodes it.</span>
           </div>
         </div>
       </div>
