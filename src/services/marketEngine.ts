@@ -478,6 +478,31 @@ export class SignalService {
     const rsi = ind?.rsi14 ?? null;
     const macdHist = ind?.macd?.histogram ?? null;
 
+    if (input.chain.underlying?.marketStatus === 'CLOSED') {
+      return {
+        id: `sig_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        direction: 'NEUTRAL',
+        underlyingPrice: price,
+        atmStrike: input.atmStrike,
+        expiry: input.expiry,
+        suggestedContract: 'MARKET CLOSED',
+        optionType: 'CE',
+        contractLtp: 0,
+        targetPrice: 0,
+        stopLossPrice: 0,
+        spotInvalidation: vwap ?? price,
+        confidence: 0,
+        riskRewardRatio: 'N/A',
+        indicators: { ema9, ema20, vwap, rsi, macdHist, pcr },
+        rulesPassed: [],
+        rulesFailed: [],
+        primaryReason: 'NSE Market is CLOSED (trading hours: 09:15 AM – 03:30 PM IST). Post-market signals & alerts are paused.',
+        invalidatingConditions: 'Wait for next market open at 09:15 AM IST before entering intraday trades.',
+        dataFreshness: input.feedFreshness === 'LIVE' ? 'LIVE' : 'SIMULATED',
+      };
+    }
+
     const bullishRules: SignalRuleResult[] = [
       {
         name: 'EMA Trend Alignment (Bullish)',

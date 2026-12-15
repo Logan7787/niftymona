@@ -6,7 +6,7 @@
 import React from 'react';
 import { 
   LayoutDashboard, TableProperties, Target, 
-  BellRing, Briefcase, History, KeyRound, Sliders, Radio, Eye, Sparkles
+  BellRing, Briefcase, History, KeyRound, Sliders, Radio, Eye, Sparkles, Lightbulb
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -14,6 +14,7 @@ export type PageId =
   | 'dashboard' 
   | 'strike-monitor'
   | 'prediction'
+  | 'pro-strategies'
   | 'option-chain' 
   | 'atm-analysis' 
   | 'signals' 
@@ -43,6 +44,7 @@ export const Navbar: React.FC<NavbarProps> = ({ activePage, onSelectPage, openTr
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'strike-monitor', label: 'Strike Monitor', icon: Eye },
     { id: 'prediction', label: 'Prediction', icon: Sparkles },
+    { id: 'pro-strategies', label: 'Pro Strategy Lab', icon: Lightbulb },
     { id: 'option-chain', label: 'Live Option Chain', icon: TableProperties },
     { id: 'atm-analysis', label: 'ATM Strike Analysis', icon: Target },
     { id: 'signals', label: 'Signals & Alerts', icon: BellRing, badge: activeAlertsCount > 0 ? activeAlertsCount : undefined },

@@ -23,6 +23,7 @@ import { SignalsAlerts } from './pages/SignalsAlerts';
 import { PaperTrading } from './pages/PaperTrading';
 import { HistoricalAnalysis } from './pages/HistoricalAnalysis';
 import { OptionPrediction } from './pages/OptionPrediction';
+import { ProIntradayStrategies } from './pages/ProIntradayStrategies';
 import { BrokerSettings } from './pages/BrokerSettings';
 import { GeneralSettings } from './pages/GeneralSettings';
 import { ConnectionDiagnostics } from './pages/ConnectionDiagnostics';
@@ -69,7 +70,11 @@ function MainTerminal() {
   }, []);
 
   // Global live tick, threshold, reversal, and auto-signal alert evaluator
+  // Strictly gated to active market hours (09:15 - 15:30 IST) so closed/post-market sessions never trigger alerts
   useEffect(() => {
+    if (market.underlying?.marketStatus !== 'OPEN') {
+      return;
+    }
     if (market.optionChain?.rows) {
       for (const row of market.optionChain.rows) {
         if (row.ce?.ltp && row.ce.ltp > 0) {
@@ -217,6 +222,14 @@ function MainTerminal() {
             indicators={market.indicators}
             onTradeClick={handleQuickTrade}
             onNavigateToChain={() => setActivePage('option-chain')}
+          />
+        )}
+
+        {activePage === 'pro-strategies' && (
+          <ProIntradayStrategies
+            underlying={market.underlying}
+            optionChain={market.optionChain}
+            indicators={market.indicators}
           />
         )}
 

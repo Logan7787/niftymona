@@ -8,7 +8,7 @@ import axios from 'axios';
 import {
   BrokerProvider, ConnectionStatus, NormalizedMarketTick,
   UnderlyingSnapshot, OptionChainSnapshot, TechnicalIndicatorData,
-  SignalOutput, OptionChainRow, Candle
+  SignalOutput, OptionChainRow, Candle, MarketStatus
 } from '../types/market';
 import {
   InstrumentService, IndicatorService, SignalService,
@@ -713,79 +713,79 @@ class BrokerService {
           const cleanJwt = cleanAngelJwt(creds.jwtToken);
           creds.jwtToken = cleanJwt;
           try {
-          const authHeader = `Bearer ${cleanJwt}`;
-          const probeRes = await axios.post(
-            '/api/angelone-quote',
-            {
-              apiKey: creds.apiKey,
-              jwtToken: cleanJwt,
-              payload: {
-                mode: 'FULL',
-                exchangeTokens: {
-                  NSE: ['99926000', '99926009', '99926074'],
-                  BSE: ['99919000']
-                }
-              },
-              clientPublicIp: '223.178.85.220',
-            },
-            {
-              timeout: 10000,
-            }
-          );
-          const isProbeSuccess =
-            probeRes.data &&
-            probeRes.data.success === true &&
-            Array.isArray(probeRes.data?.data?.fetched);
-
-          if (isProbeSuccess) {
-            isAuthenticated = true;
-            this.saveAngelOneCredentials(creds);
-
-            // Immediately parse all 4 live index quotes from probe response
-            const probeItems = probeRes.data.data.fetched;
-            if (Array.isArray(probeItems) && probeItems.length > 0) {
-              this.parseMultiIndexRecords(probeItems);
-              const idxRec = probeItems.find(q => isNiftyIndex(q));
-              if (idxRec) {
-                const ltp = Number(idxRec.ltp ?? idxRec.lastPrice ?? idxRec.close ?? 0);
-                if (ltp > 10000) {
-                  const open = Number(idxRec.open ?? ltp);
-                  const high = Number(idxRec.high ?? ltp);
-                  const low = Number(idxRec.low ?? ltp);
-                  const close = Number(idxRec.close ?? ltp);
-                  const netChange = Number(idxRec.netChange ?? (close > 0 ? ltp - close : 0));
-                  const prevClose = close > 0 && Math.abs(ltp - close) > 0 ? close : (ltp - netChange);
-                  const changePercent = Number(idxRec.percentChange ?? (prevClose > 0 ? (netChange / prevClose) * 100 : 0));
-
-                  this.spotPrice = ltp;
-                  this.spotOpen = open;
-                  this.spotHigh = high;
-                  this.spotLow = low;
-                  this.spotPrevClose = prevClose;
-                  this.spotChange = netChange;
-                  this.spotChangePercent = Number(changePercent.toFixed(2));
-                  this.lastUpdate = new Date().toISOString();
-
-                  const strikes = this.instrumentService.getStrikesForExpiry(this.selectedExpiry);
-                  const newAtm = InstrumentService.calculateATMStrike(ltp, strikes);
-                  if (newAtm > 0) {
-                    this.currentAtmStrike = newAtm;
+            const authHeader = `Bearer ${cleanJwt}`;
+            const probeRes = await axios.post(
+              '/api/angelone-quote',
+              {
+                apiKey: creds.apiKey,
+                jwtToken: cleanJwt,
+                payload: {
+                  mode: 'FULL',
+                  exchangeTokens: {
+                    NSE: ['99926000', '99926009', '99926074'],
+                    BSE: ['99919000']
                   }
-                  this.updateSpotCandle(ltp);
-                  this.recalculateIndicators();
+                },
+                clientPublicIp: '223.178.85.220',
+              },
+              {
+                timeout: 10000,
+              }
+            );
+            const isProbeSuccess =
+              probeRes.data &&
+              probeRes.data.success === true &&
+              Array.isArray(probeRes.data?.data?.fetched);
+
+            if (isProbeSuccess) {
+              isAuthenticated = true;
+              this.saveAngelOneCredentials(creds);
+
+              // Immediately parse all 4 live index quotes from probe response
+              const probeItems = probeRes.data.data.fetched;
+              if (Array.isArray(probeItems) && probeItems.length > 0) {
+                this.parseMultiIndexRecords(probeItems);
+                const idxRec = probeItems.find(q => isNiftyIndex(q));
+                if (idxRec) {
+                  const ltp = Number(idxRec.ltp ?? idxRec.lastPrice ?? idxRec.close ?? 0);
+                  if (ltp > 10000) {
+                    const open = Number(idxRec.open ?? ltp);
+                    const high = Number(idxRec.high ?? ltp);
+                    const low = Number(idxRec.low ?? ltp);
+                    const close = Number(idxRec.close ?? ltp);
+                    const netChange = Number(idxRec.netChange ?? (close > 0 ? ltp - close : 0));
+                    const prevClose = close > 0 && Math.abs(ltp - close) > 0 ? close : (ltp - netChange);
+                    const changePercent = Number(idxRec.percentChange ?? (prevClose > 0 ? (netChange / prevClose) * 100 : 0));
+
+                    this.spotPrice = ltp;
+                    this.spotOpen = open;
+                    this.spotHigh = high;
+                    this.spotLow = low;
+                    this.spotPrevClose = prevClose;
+                    this.spotChange = netChange;
+                    this.spotChangePercent = Number(changePercent.toFixed(2));
+                    this.lastUpdate = new Date().toISOString();
+
+                    const strikes = this.instrumentService.getStrikesForExpiry(this.selectedExpiry);
+                    const newAtm = InstrumentService.calculateATMStrike(ltp, strikes);
+                    if (newAtm > 0) {
+                      this.currentAtmStrike = newAtm;
+                    }
+                    this.updateSpotCandle(ltp);
+                    this.recalculateIndicators();
+                  }
                 }
               }
+            } else {
+              console.warn('[AngelOne] Direct JWT token probe rejected by server:', probeRes.data?.message || probeRes.data);
+              creds.jwtToken = undefined;
             }
-          } else {
-            console.warn('[AngelOne] Direct JWT token probe rejected by server:', probeRes.data?.message || probeRes.data);
+          } catch (probeErr: any) {
+            console.warn('[AngelOne] Direct JWT token probe error:', probeErr?.response?.data || probeErr?.message);
             creds.jwtToken = undefined;
           }
-        } catch (probeErr: any) {
-          console.warn('[AngelOne] Direct JWT token probe error:', probeErr?.response?.data || probeErr?.message);
-          creds.jwtToken = undefined;
         }
       }
-    }
 
       // 2. If JWT token was not provided or failed verification, try PIN + TOTP login via server endpoint
       if (!isAuthenticated) {
@@ -1251,7 +1251,6 @@ class BrokerService {
             }
 
             this.updateSpotCandle(ltp);
-            this.recalculateIndicators();
 
             const idxTick: NormalizedMarketTick = {
               provider: 'angelone',
@@ -1356,6 +1355,9 @@ class BrokerService {
             this.ticksMap.set(`${angelMeta.index}_${angelMeta.strike}_${angelMeta.type}_${angelMeta.isoExpiry}`, tick);
           }
         }
+
+        // Recalculate indicators & signal AFTER option chain ticks are updated
+        this.recalculateIndicators();
 
         // Mark to market paper trading
         this.syncPaperMarkToMarket();
@@ -1591,6 +1593,16 @@ class BrokerService {
     });
   }
 
+  private getNseMarketStatus(): MarketStatus {
+    const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const day = ist.getUTCDay(); // 0=Sun, 6=Sat
+    if (day === 0 || day === 6) return 'CLOSED';
+    const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    if (mins >= 9 * 60 && mins < 9 * 60 + 15) return 'PRE-OPEN';
+    if (mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30) return 'OPEN';
+    return 'CLOSED';
+  }
+
   public getUnderlyingSnapshot(): UnderlyingSnapshot {
     const expiries = this.instrumentService.getAvailableExpiries();
     const available = expiries.length > 0
@@ -1598,7 +1610,7 @@ class BrokerService {
       : (this.activeProvider === 'angelone' ? angelScripService.getAvailableExpiries() : []);
     const activeExpiry = available.length > 0
       ? (available.includes(this.selectedExpiry) ? this.selectedExpiry : available[0])
-      : (this.selectedExpiry || '2026-11-03');
+      : (this.selectedExpiry || '2026-12-15');
 
     const availableStrikes = this.instrumentService.getStrikesForExpiry(activeExpiry);
     const atmStrike = InstrumentService.calculateATMStrike(this.spotPrice, availableStrikes);
@@ -1617,7 +1629,7 @@ class BrokerService {
       nearestExpiry: activeExpiry,
       availableExpiries: available.length > 0 ? available : [activeExpiry],
       indiaVix: this.indiaVix,
-      marketStatus: 'OPEN',
+      marketStatus: this.activeProvider === 'mock' ? 'OPEN' : this.getNseMarketStatus(),
       lastUpdate: this.lastUpdate,
       isSimulated: this.activeProvider === 'mock',
     };
@@ -1696,23 +1708,23 @@ class BrokerService {
 
       const ceGreeks = ceLtp !== null && ceLtp > 0
         ? IndicatorService.calculateOptionGreeks({
-            spot,
-            strike,
-            expiry: underlying.nearestExpiry,
-            ltp: ceLtp,
-            optionType: 'CE',
-            fallbackIvPercent: this.indiaVix,
-          })
+          spot,
+          strike,
+          expiry: underlying.nearestExpiry,
+          ltp: ceLtp,
+          optionType: 'CE',
+          fallbackIvPercent: this.indiaVix,
+        })
         : null;
       const peGreeks = peLtp !== null && peLtp > 0
         ? IndicatorService.calculateOptionGreeks({
-            spot,
-            strike,
-            expiry: underlying.nearestExpiry,
-            ltp: peLtp,
-            optionType: 'PE',
-            fallbackIvPercent: this.indiaVix,
-          })
+          spot,
+          strike,
+          expiry: underlying.nearestExpiry,
+          ltp: peLtp,
+          optionType: 'PE',
+          fallbackIvPercent: this.indiaVix,
+        })
         : null;
 
       totalCeOi += ceOi || 0;

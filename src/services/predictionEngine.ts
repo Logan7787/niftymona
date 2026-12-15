@@ -167,9 +167,20 @@ export class PredictionEngine {
     const emaCrossBearish = ema9 < ema20 && spot <= ema9;
     const emaCrossBullish = ema9 > ema20 && spot >= ema9;
 
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const istMinutes = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+    const isMarketClosed = underlying.marketStatus === 'CLOSED';
+    const isOpeningNoise = istMinutes >= 9 * 60 + 15 && istMinutes < 9 * 60 + 25;
+
     let callBuyingLocked = false;
     let lockReasonCall = '';
-    if (belowVwap && spot < ema9) {
+    if (isMarketClosed) {
+      callBuyingLocked = true;
+      lockReasonCall = 'NSE Market is CLOSED (post 03:30 PM IST / weekend) — no new Call entries.';
+    } else if (isOpeningNoise) {
+      callBuyingLocked = true;
+      lockReasonCall = 'Opening 10-min volatility trap (09:15–09:25 IST) — wait for 5m stabilization.';
+    } else if (belowVwap && spot < ema9) {
       callBuyingLocked = true;
       lockReasonCall = `Spot (₹${spot.toFixed(0)}) broke below VWAP (₹${vwap.toFixed(0)}) & EMA9 — Call buying locked to protect capital.`;
     } else if (candleMomentum === 'BEARISH' && (emaCrossBearish || macdHist < 0)) {
@@ -182,7 +193,13 @@ export class PredictionEngine {
 
     let putBuyingLocked = false;
     let lockReasonPut = '';
-    if (aboveVwap && spot > ema9) {
+    if (isMarketClosed) {
+      putBuyingLocked = true;
+      lockReasonPut = 'NSE Market is CLOSED (post 03:30 PM IST / weekend) — no new Put entries.';
+    } else if (isOpeningNoise) {
+      putBuyingLocked = true;
+      lockReasonPut = 'Opening 10-min volatility trap (09:15–09:25 IST) — wait for 5m stabilization.';
+    } else if (aboveVwap && spot > ema9) {
       putBuyingLocked = true;
       lockReasonPut = `Spot (₹${spot.toFixed(0)}) holding above VWAP (₹${vwap.toFixed(0)}) & EMA9 — Put buying locked to protect capital.`;
     } else if (candleMomentum === 'BULLISH' && (emaCrossBullish || macdHist > 0)) {
@@ -253,13 +270,17 @@ export class PredictionEngine {
       delta = moneyness === 'ATM' ? 0.5 : moneyness === 'ITM' ? Math.min(0.92, 0.5 + (distFromAtm / 50) * 0.08) : Math.max(0.08, 0.5 - (distFromAtm / 50) * 0.08);
     }
 
-    // Expiry Day Detection
-    const todayStr = new Date().toISOString().split('T')[0];
+    // Expiry Day Detection using IST date
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayStr = istNow.toISOString().split('T')[0];
+    const istTotalMins = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
     const isExpiryToday = Boolean(
       underlying.nearestExpiry === todayStr ||
       (contract.expiry && contract.expiry.startsWith(todayStr)) ||
       (underlying.availableExpiries && underlying.availableExpiries[0] === todayStr)
     );
+    const isLateSession = underlying.marketStatus !== 'CLOSED' && (isExpiryToday ? istTotalMins >= 14 * 60 + 15 : istTotalMins >= 14 * 60 + 45);
+    const isExpiryAtmAfternoon = isExpiryToday && moneyness === 'ATM' && istTotalMins >= 11 * 60 + 30;
 
     const thetaRisk: 'LOW' | 'MEDIUM' | 'HIGH' = isExpiryToday && moneyness === 'OTM'
       ? 'HIGH'
@@ -393,10 +414,27 @@ export class PredictionEngine {
     let expectedMove: 'BULLISH' | 'BEARISH' | 'SIDEWAYS' = 'SIDEWAYS';
     let confidenceScore = Math.min(90, Math.max(12, Math.round(score)));
 
-    if (isExpiryToday && moneyness === 'OTM') {
+    if (underlying.marketStatus === 'CLOSED') {
+      action = 'AVOID';
+      expectedMove = 'SIDEWAYS';
+      confidenceScore = 0;
+      riskWarnings.unshift('NSE Market is CLOSED (post 03:30 PM IST / weekend) — no new intraday trades.');
+    } else if (isLateSession) {
+      action = 'AVOID';
+      expectedMove = 'SIDEWAYS';
+      confidenceScore = Math.min(25, confidenceScore);
+      riskWarnings.unshift(isExpiryToday
+        ? 'Expiry Day cut-off (after 2:15 PM IST) — extreme gamma/theta crush risk.'
+        : 'Late session cut-off (after 2:45 PM IST) — avoid fresh option buying.');
+    } else if (isExpiryToday && moneyness === 'OTM') {
       action = 'AVOID';
       expectedMove = isCall ? 'BEARISH' : 'BULLISH';
       confidenceScore = Math.min(18, confidenceScore);
+    } else if (isExpiryAtmAfternoon) {
+      action = 'AVOID';
+      expectedMove = isCall ? 'BEARISH' : 'BULLISH';
+      confidenceScore = Math.min(34, confidenceScore);
+      riskWarnings.unshift('Expiry Day afternoon ATM trap — ATM carries zero intrinsic value; trade ITM only.');
     } else if (moneyness === 'OTM' && distFromAtm > 50) {
       if (confidenceScore <= 42 && thetaRisk === 'HIGH') {
         action = 'SELL_WRITE';
@@ -415,10 +453,10 @@ export class PredictionEngine {
       action = 'AVOID';
       expectedMove = isCall ? 'BEARISH' : 'BULLISH';
       confidenceScore = Math.min(28, confidenceScore);
-    } else if (confluencePassed >= 6 && confidenceScore >= 76 && (moneyness === 'ITM' || moneyness === 'ATM')) {
+    } else if (confluencePassed >= 6 && confidenceScore >= 76 && (moneyness === 'ITM' || (!isExpiryToday && moneyness === 'ATM'))) {
       action = 'STRONG_BUY';
       expectedMove = isCall ? 'BULLISH' : 'BEARISH';
-    } else if (confluencePassed >= 5 && confidenceScore >= 62 && (moneyness === 'ITM' || moneyness === 'ATM')) {
+    } else if (confluencePassed >= (isExpiryToday ? 6 : 5) && confidenceScore >= (isExpiryToday ? 70 : 62) && (moneyness === 'ITM' || moneyness === 'ATM')) {
       action = 'BUY';
       expectedMove = isCall ? 'BULLISH' : 'BEARISH';
     } else if (confidenceScore <= 38 && moneyness === 'OTM') {
@@ -434,9 +472,10 @@ export class PredictionEngine {
       target2 = Number(Math.max(0.05, entryPrice * 0.25).toFixed(2));
       stopLoss = Number((entryPrice * 1.25).toFixed(2));
     } else {
-      // Tight buyer SL: between 8% and 14% of option price, anchored to spotStopPts * delta
+      // Tight buyer SL: 8%-11% on Expiry Day, 8%-14% on normal days
+      const maxSlRatio = isExpiryToday ? 0.11 : 0.14;
       const rawSlPts = spotStopPts * delta;
-      const clampedSlPts = Math.min(entryPrice * 0.14, Math.max(entryPrice * 0.08, rawSlPts));
+      const clampedSlPts = Math.min(entryPrice * maxSlRatio, Math.max(entryPrice * 0.08, rawSlPts));
       const rawT1Pts = Math.max(clampedSlPts * 1.5, spotMoveT1 * delta);
       const rawT2Pts = Math.max(rawT1Pts * 1.5, spotMoveT2 * delta);
 
@@ -578,9 +617,15 @@ export class PredictionEngine {
       .filter(p => p.action === 'SELL_WRITE')
       .sort((a, b) => b.confidenceScore - a.confidenceScore);
 
-    const topCallPick = callBuys.length > 0 ? callBuys[0] : null;
-    const topPutPick = putBuys.length > 0 ? putBuys[0] : null;
-    const topSellerPick = sellers[0] || null;
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayIstStr = istNow.toISOString().split('T')[0];
+    const isExpiryToday = underlying.nearestExpiry === todayIstStr;
+    const isExpiryPinned = isExpiryToday && chain.maxPainStrike > 0 && Math.abs(underlying.spotPrice - chain.maxPainStrike) <= 40 && regime.spotAtr < 30;
+    const isMarketClosed = underlying.marketStatus === 'CLOSED';
+
+    const topCallPick = (!isMarketClosed && !isExpiryPinned && callBuys.length > 0) ? callBuys[0] : null;
+    const topPutPick = (!isMarketClosed && !isExpiryPinned && putBuys.length > 0) ? putBuys[0] : null;
+    const topSellerPick = !isMarketClosed ? (sellers[0] || null) : null;
 
     // Overall Market Bias from intraday structure + PCR + spot change
     const spot = underlying.spotPrice;
@@ -592,24 +637,30 @@ export class PredictionEngine {
     if (regime.macdHist > 0) overallScore += 8; else if (regime.macdHist < 0) overallScore -= 8;
     if (changePct <= -0.4) overallScore -= 12; else if (changePct >= 0.4) overallScore += 12;
     if (pcr > 1.08) overallScore += 10; else if (pcr < 0.85) overallScore -= 10;
-    if (regime.isChoppy) overallScore = 50;
+    if (regime.isChoppy || isMarketClosed) overallScore = 50;
 
     let bias: 'STRONGLY_BULLISH' | 'BULLISH' | 'NEUTRAL' | 'BEARISH' | 'STRONGLY_BEARISH' = 'NEUTRAL';
-    if (overallScore >= 75) bias = 'STRONGLY_BULLISH';
-    else if (overallScore >= 60) bias = 'BULLISH';
-    else if (overallScore <= 25) bias = 'STRONGLY_BEARISH';
-    else if (overallScore <= 40) bias = 'BEARISH';
+    if (!isMarketClosed) {
+      if (overallScore >= 75) bias = 'STRONGLY_BULLISH';
+      else if (overallScore >= 60) bias = 'BULLISH';
+      else if (overallScore <= 25) bias = 'STRONGLY_BEARISH';
+      else if (overallScore <= 40) bias = 'BEARISH';
+    }
 
     const callBuyingPower = Math.min(92, Math.max(8, overallScore));
     const putBuyingPower = 100 - callBuyingPower;
 
-    const summaryRationale = regime.isChoppy
-      ? `Sideways chop detected around VWAP (₹${regime.vwap.toFixed(0)}). Buyer setups locked to prevent theta decay—wait for clean 5m breakout.`
-      : bias.includes('BULLISH')
-        ? `Intraday structure bullish above VWAP (₹${regime.vwap.toFixed(0)}) & EMA9. Support at ${keySupport}, ceiling at ${keyResistance}.`
-        : bias.includes('BEARISH')
-          ? `Intraday structure bearish below VWAP (₹${regime.vwap.toFixed(0)}). Call buying locked; resistance wall at ${keyResistance}.`
-          : `Mixed momentum between ${keySupport} and ${keyResistance}. Only enter on confirmed 5m VWAP alignment.`;
+    const summaryRationale = isMarketClosed
+      ? 'NSE Market is CLOSED (09:15 AM – 03:30 PM IST). Post-market predictions are paused until market open.'
+      : isExpiryPinned
+        ? `Expiry Day Max-Pain Pinning Zone (within ±40 pts of ₹${chain.maxPainStrike}). Buyer picks locked to prevent expiry whipsaw losses.`
+        : regime.isChoppy
+          ? `Sideways chop detected around VWAP (₹${regime.vwap.toFixed(0)}). Buyer setups locked to prevent theta decay—wait for clean 5m breakout.`
+          : bias.includes('BULLISH')
+            ? `Intraday structure bullish above VWAP (₹${regime.vwap.toFixed(0)}) & EMA9. Support at ${keySupport}, ceiling at ${keyResistance}.`
+            : bias.includes('BEARISH')
+              ? `Intraday structure bearish below VWAP (₹${regime.vwap.toFixed(0)}). Call buying locked; resistance wall at ${keyResistance}.`
+              : `Mixed momentum between ${keySupport} and ${keyResistance}. Only enter on confirmed 5m VWAP alignment.`;
 
     const summary: MarketPredictionSummary = {
       bias,

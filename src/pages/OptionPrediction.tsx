@@ -204,6 +204,18 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
 
   return (
     <div className="p-2 sm:p-4 space-y-4 font-mono max-w-7xl mx-auto relative">
+      {underlying.marketStatus === 'CLOSED' && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
+          <div className="flex items-center gap-2 font-bold">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            <span>
+              NSE MARKET CLOSED (Post 03:30 PM IST / Weekend) — New intraday Call/Put trade recommendations are locked until 09:15 AM IST.
+            </span>
+          </div>
+          <span className="px-2 py-0.5 rounded bg-amber-500/20 text-[10px] font-extrabold shrink-0">MARKET CLOSED</span>
+        </div>
+      )}
+
       {/* ========================================================================= */}
       {/* 1. MARKET PREDICTION HERO RADAR                                           */}
       {/* ========================================================================= */}
