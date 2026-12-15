@@ -36,7 +36,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
   onTradeClick,
   onNavigateToChain,
 }) => {
-  const [selectedFilter, setSelectedFilter] = useState<'ALL' | 'SAFE_ITM' | 'BUY_CE' | 'BUY_PE' | 'NEAR_ATM' | 'HIGH_CONFIDENCE' | 'WRITERS'>('ALL');
+  const [selectedFilter, setSelectedFilter] = useState<'ALL' | 'SWEET_SPOT' | 'SAFE_ITM' | 'BUY_CE' | 'BUY_PE' | 'NEAR_ATM' | 'HIGH_CONFIDENCE' | 'WRITERS'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedPrediction, setSelectedPrediction] = useState<StrikePrediction | null>(null);
   const [showAlertsModal, setShowAlertsModal] = useState<boolean>(false);
@@ -71,6 +71,9 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
     }
 
     switch (selectedFilter) {
+      case 'SWEET_SPOT':
+        list = list.filter(p => p.isSweetSpotItm && (p.action === 'STRONG_BUY' || p.action === 'BUY'));
+        break;
       case 'SAFE_ITM':
         list = list.filter(p => (p.moneyness === 'ITM' || p.moneyness === 'ATM') && (p.action === 'STRONG_BUY' || p.action === 'BUY'));
         break;
@@ -105,6 +108,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
       const pA = ACTION_PRIORITY[a.action] || 99;
       const pB = ACTION_PRIORITY[b.action] || 99;
       if (pA !== pB) return pA - pB;
+      if (a.isSweetSpotItm !== b.isSweetSpotItm) return Number(b.isSweetSpotItm) - Number(a.isSweetSpotItm);
       return b.winProbability - a.winProbability;
     });
   }, [predictions, selectedFilter, searchQuery, atmStrike]);
@@ -333,6 +337,27 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
             <span>•</span>
             <span>RSI(14): <strong className="text-slate-900 dark:text-white">{summary.regime.rsi.toFixed(1)}</strong></span>
             <span>•</span>
+            <span>
+              15m+5m MTF:{' '}
+              <strong className={summary.regime.mtfAligned ? 'text-emerald-500' : 'text-rose-500'}>
+                {summary.regime.trend15m} ({summary.regime.mtfAligned ? 'Aligned' : 'Split'})
+              </strong>
+            </span>
+            <span>•</span>
+            <span>
+              EMA9 Stretch:{' '}
+              <strong className={summary.regime.isOverextended ? 'text-rose-500' : 'text-slate-900 dark:text-white'}>
+                {summary.regime.ema9StretchAtr.toFixed(2)}x ATR{summary.regime.isOverextended ? ' (Stretched)' : ''}
+              </strong>
+            </span>
+            <span>•</span>
+            <span>
+              Daily Move:{' '}
+              <strong className={summary.regime.isDailyExhausted ? 'text-amber-500' : 'text-slate-900 dark:text-white'}>
+                {summary.regime.dailyMoveUsedPct}%{summary.regime.isDailyExhausted ? ' (Exhausted)' : ''}
+              </strong>
+            </span>
+            <span>•</span>
             <span className={`px-2 py-0.5 rounded font-bold ${summary.regime.intradayTrend === 'BULLISH'
               ? 'bg-emerald-500/15 text-emerald-500'
               : summary.regime.intradayTrend === 'BEARISH'
@@ -419,10 +444,15 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <div className="text-lg font-black text-slate-900 dark:text-white">
                 {summary.topCallPick.symbol}
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2">
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
                 <span>Entry: <strong className="text-slate-900 dark:text-white">₹{summary.topCallPick.entryPrice.toFixed(2)}</strong></span>
                 <span>•</span>
                 <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-bold">{summary.topCallPick.moneyness}</span>
+                {summary.topCallPick.isSweetSpotItm && (
+                  <span className="px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-400 font-bold text-[10px]">
+                    🎯 SWEET-SPOT ITM
+                  </span>
+                )}
                 <span>•</span>
                 <span>Delta: {summary.topCallPick.delta}</span>
               </div>
@@ -463,6 +493,15 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                   <Target className="h-3 w-3" /> Exit Timing:
                 </span>
                 <span className="font-semibold">{summary.topCallPick.targetExitTime}</span>
+              </div>
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span className="flex items-center gap-1 font-bold text-indigo-500">
+                  <Target className="h-3 w-3" /> Pullback Zone:
+                </span>
+                <span className="font-semibold">{summary.topCallPick.pullbackEntryZone}</span>
+              </div>
+              <div className="pt-1 border-t border-slate-200/70 dark:border-terminal-750 text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                🪜 {summary.topCallPick.profitLadderSummary}
               </div>
               <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
                 <span className="flex items-center gap-1 font-bold text-amber-500">
@@ -513,7 +552,14 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                 No Safe Call Buy Setup
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                {summary.regime.lockReasonCall || (summary.regime.isChoppy ? 'Market is in sideways chop around VWAP. Call buying paused to avoid theta bleed.' : 'Insufficient confluence checks passed for a safe Call entry.')}
+                {summary.regime.lockReasonCall ||
+                  (summary.regime.isChoppy
+                    ? 'Market is in sideways chop around VWAP. Call buying paused to avoid theta bleed.'
+                    : summary.regime.isOverextended
+                      ? `Spot stretched ${summary.regime.ema9StretchAtr.toFixed(2)}x ATR from EMA9 — wait for pullback toward ₹${summary.regime.ema9.toFixed(0)}–₹${summary.regime.vwap.toFixed(0)}.`
+                      : summary.regime.isDailyExhausted
+                        ? `${summary.regime.dailyMoveUsedPct}% of implied daily straddle move already used — wait for pullback.`
+                        : 'Insufficient confluence checks passed for a safe Call entry.')}
               </p>
             </div>
             <div className="p-2 rounded bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-300 font-semibold">
@@ -538,10 +584,15 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
               <div className="text-lg font-black text-slate-900 dark:text-white">
                 {summary.topPutPick.symbol}
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2">
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
                 <span>Entry: <strong className="text-slate-900 dark:text-white">₹{summary.topPutPick.entryPrice.toFixed(2)}</strong></span>
                 <span>•</span>
                 <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-bold">{summary.topPutPick.moneyness}</span>
+                {summary.topPutPick.isSweetSpotItm && (
+                  <span className="px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-400 font-bold text-[10px]">
+                    🎯 SWEET-SPOT ITM
+                  </span>
+                )}
                 <span>•</span>
                 <span>Delta: {summary.topPutPick.delta}</span>
               </div>
@@ -582,6 +633,15 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                   <Target className="h-3 w-3" /> Exit Timing:
                 </span>
                 <span className="font-semibold">{summary.topPutPick.targetExitTime}</span>
+              </div>
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                <span className="flex items-center gap-1 font-bold text-indigo-500">
+                  <Target className="h-3 w-3" /> Pullback Zone:
+                </span>
+                <span className="font-semibold">{summary.topPutPick.pullbackEntryZone}</span>
+              </div>
+              <div className="pt-1 border-t border-slate-200/70 dark:border-terminal-750 text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                🪜 {summary.topPutPick.profitLadderSummary}
               </div>
               <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
                 <span className="flex items-center gap-1 font-bold text-amber-500">
@@ -632,7 +692,14 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                 No Safe Put Buy Setup
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                {summary.regime.lockReasonPut || (summary.regime.isChoppy ? 'Market is in sideways chop around VWAP. Put buying paused to avoid theta bleed.' : 'Insufficient confluence checks passed for a safe Put entry.')}
+                {summary.regime.lockReasonPut ||
+                  (summary.regime.isChoppy
+                    ? 'Market is in sideways chop around VWAP. Put buying paused to avoid theta bleed.'
+                    : summary.regime.isOverextended
+                      ? `Spot stretched ${summary.regime.ema9StretchAtr.toFixed(2)}x ATR from EMA9 — wait for pullback toward ₹${summary.regime.ema9.toFixed(0)}–₹${summary.regime.vwap.toFixed(0)}.`
+                      : summary.regime.isDailyExhausted
+                        ? `${summary.regime.dailyMoveUsedPct}% of implied daily straddle move already used — wait for pullback.`
+                        : 'Insufficient confluence checks passed for a safe Put entry.')}
               </p>
             </div>
             <div className="p-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold">
@@ -725,6 +792,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: 'ALL', label: 'All Strikes' },
+              { id: 'SWEET_SPOT', label: '🎯 Sweet-Spot ITM (50–150)' },
               { id: 'SAFE_ITM', label: '🟢 Buy Safe ITM Only (Recommended)' },
               { id: 'BUY_CE', label: 'Buy Calls (CE)' },
               { id: 'BUY_PE', label: 'Buy Puts (PE)' },
@@ -1167,10 +1235,17 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
                   <span className="font-bold text-emerald-500">{selectedPrediction.targetExitTime}</span>
                 </div>
                 <div className="flex justify-between items-center py-1 border-b border-slate-200 dark:border-terminal-800">
+                  <span className="text-indigo-500 font-semibold flex items-center gap-1"><Target className="h-3 w-3" /> Optimal Pullback Zone:</span>
+                  <span className="font-bold text-slate-900 dark:text-white">{selectedPrediction.pullbackEntryZone}</span>
+                </div>
+                <div className="flex justify-between items-center py-1 border-b border-slate-200 dark:border-terminal-800">
                   <span className="text-amber-500 font-semibold flex items-center gap-1"><ShieldAlert className="h-3 w-3" /> Hard Square-Off:</span>
                   <span className="font-bold text-amber-500">{selectedPrediction.mandatoryExitTime}</span>
                 </div>
-                <div className="text-[11px] text-slate-400 pt-1">
+                <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold pt-1">
+                  🪜 <strong>3-Step Profit Ladder:</strong> {selectedPrediction.profitLadderSummary}
+                </div>
+                <div className="text-[11px] text-slate-400 pt-0.5">
                   💡 <strong>Exit Strategy:</strong> {selectedPrediction.exitStrategyReason}
                 </div>
               </div>

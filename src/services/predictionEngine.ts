@@ -8,6 +8,7 @@ import {
   OptionChainSnapshot, UnderlyingSnapshot, TechnicalIndicatorData,
   OptionContractData, Candle
 } from '../types/market';
+import { IndicatorService } from './marketEngine';
 
 export type PredictionAction = 'STRONG_BUY' | 'BUY' | 'NEUTRAL' | 'SELL_WRITE' | 'AVOID';
 export type OIBuildUp = 'LONG_BUILDUP' | 'SHORT_COVERING' | 'SHORT_BUILDUP' | 'LONG_UNWINDING' | 'NEUTRAL';
@@ -21,10 +22,13 @@ export interface StrikePrediction {
   confidenceScore: number; // Setup strength 0 - 92% (capped, never guaranteed)
   confluencePassed: number;
   confluenceTotal: number;
+  isSweetSpotItm: boolean;
   expectedMove: 'BULLISH' | 'BEARISH' | 'SIDEWAYS';
   entryPrice: number;
   entryTimeWindow: string;
   entryCondition: string;
+  pullbackEntryZone: string;
+  profitLadderSummary: string;
   target1: number;
   target2: number;
   stopLoss: number;
@@ -57,6 +61,12 @@ export interface MarketRegimeAnalysis {
   lockReasonPut: string;
   intradayTrend: 'BULLISH' | 'BEARISH' | 'CHOPPY';
   candleMomentum: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  trend15m: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  mtfAligned: boolean;
+  ema9StretchAtr: number;
+  isOverextended: boolean;
+  dailyMoveUsedPct: number;
+  isDailyExhausted: boolean;
   spotAtr: number;
   vwap: number;
   ema9: number;
@@ -105,14 +115,33 @@ export class PredictionEngine {
     return { type: 'NEUTRAL', label: 'Neutral / Unchanged OI' };
   }
 
+  private static aggregate15mCandles(candles5m: Candle[]): Candle[] {
+    if (!candles5m || candles5m.length === 0) return [];
+    const buckets = new Map<number, Candle>();
+    for (const c of candles5m) {
+      const key = Math.floor(c.time / 900) * 900;
+      const existing = buckets.get(key);
+      if (!existing) {
+        buckets.set(key, { ...c, time: key });
+      } else {
+        existing.high = Math.max(existing.high, c.high);
+        existing.low = Math.min(existing.low, c.low);
+        existing.close = c.close;
+        existing.volume += c.volume;
+      }
+    }
+    return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+  }
+
   /**
-   * Analyze live intraday candle structure, VWAP/EMA alignment, reversal, and chop
+   * Analyze live intraday candle structure, 15m+5m MTF alignment, reversal, exhaustion, and chop
    */
   public static analyzeMarketRegime(
     underlying: UnderlyingSnapshot,
-    indicators: TechnicalIndicatorData | null
+    indicators: TechnicalIndicatorData | null,
+    chain?: OptionChainSnapshot
   ): MarketRegimeAnalysis {
-    const spot = underlying.spotPrice || 23500;
+    const spot = underlying.spotPrice || 25600;
     const changePct = underlying.changePercent ?? 0;
     const vwap = indicators?.vwap ?? underlying.open ?? spot;
     const ema9 = indicators?.ema9 ?? spot;
@@ -144,7 +173,6 @@ export class PredictionEngine {
         candleMomentum = 'BULLISH';
       }
 
-      // Check wick rejection on recent closed candle
       const checkC = prevC || lastC;
       const body = Math.max(1, Math.abs(checkC.close - checkC.open));
       const upperWick = checkC.high - Math.max(checkC.open, checkC.close);
@@ -156,16 +184,46 @@ export class PredictionEngine {
       }
     }
 
+    // 15m Higher-Timeframe Trend Confluence
+    const candles15m = this.aggregate15mCandles(candles);
+    let trend15m: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = 'NEUTRAL';
+    if (candles15m.length >= 12) {
+      const closes15m = candles15m.map(c => c.close);
+      const ema9_15m = IndicatorService.calculateEMA(closes15m, 9);
+      const ema20_15m = IndicatorService.calculateEMA(closes15m, 20);
+      if (spot > ema20_15m && ema9_15m > ema20_15m) trend15m = 'BULLISH';
+      else if (spot < ema20_15m && ema9_15m < ema20_15m) trend15m = 'BEARISH';
+    }
+
     // Strict chop detector: flat EMAs, RSI stuck in 46-54, spot hugging VWAP
     const vwapDistPct = vwap > 0 ? Math.abs(spot - vwap) / vwap : 0;
     const emaSpreadPct = spot > 0 ? Math.abs(ema9 - ema20) / spot : 0;
     const isChoppy = candles.length >= 10 && rsi >= 46 && rsi <= 54 && vwapDistPct < 0.0007 && emaSpreadPct < 0.00045;
+
+    // Overextension & Daily Straddle Exhaustion Guard
+    const ema9StretchAtr = Number((Math.abs(spot - ema9) / spotAtr).toFixed(2));
+    const isOverextended = candles.length >= 10 && ema9StretchAtr > 1.85;
+
+    let dailyMoveUsedPct = 0;
+    if (chain) {
+      const atmRow = chain.rows.find(r => r.strike === underlying.atmStrike);
+      const straddle = (atmRow?.ce?.ltp ?? 0) + (atmRow?.pe?.ltp ?? 0);
+      const impliedMove = Math.max(80, Math.round(straddle > 0 ? straddle * 0.85 : spot * 0.008));
+      const dayHighRef = Math.max(underlying.high || spot, indicators?.dayHigh || spot);
+      const dayLowRef = Math.min(underlying.low || spot, indicators?.dayLow || spot);
+      dailyMoveUsedPct = Math.min(150, Math.round(((dayHighRef - dayLowRef) / impliedMove) * 100));
+    }
+    const isDailyExhausted = dailyMoveUsedPct >= 85;
 
     // Strict Intraday Reversal Locks (never bypass with earlier-day positive change!)
     const belowVwap = spot < vwap;
     const aboveVwap = spot > vwap;
     const emaCrossBearish = ema9 < ema20 && spot <= ema9;
     const emaCrossBullish = ema9 > ema20 && spot >= ema9;
+    const mtfAligned =
+      trend15m === 'NEUTRAL' ||
+      (trend15m === 'BULLISH' && aboveVwap && ema9 > ema20) ||
+      (trend15m === 'BEARISH' && belowVwap && ema9 < ema20);
 
     const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
     const istMinutes = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
@@ -180,6 +238,9 @@ export class PredictionEngine {
     } else if (isOpeningNoise) {
       callBuyingLocked = true;
       lockReasonCall = 'Opening 10-min volatility trap (09:15–09:25 IST) — wait for 5m stabilization.';
+    } else if (trend15m === 'BEARISH') {
+      callBuyingLocked = true;
+      lockReasonCall = '15m Higher-Timeframe trend is BEARISH — Call buying locked to avoid counter-trend bounce traps.';
     } else if (belowVwap && spot < ema9) {
       callBuyingLocked = true;
       lockReasonCall = `Spot (₹${spot.toFixed(0)}) broke below VWAP (₹${vwap.toFixed(0)}) & EMA9 — Call buying locked to protect capital.`;
@@ -199,6 +260,9 @@ export class PredictionEngine {
     } else if (isOpeningNoise) {
       putBuyingLocked = true;
       lockReasonPut = 'Opening 10-min volatility trap (09:15–09:25 IST) — wait for 5m stabilization.';
+    } else if (trend15m === 'BULLISH') {
+      putBuyingLocked = true;
+      lockReasonPut = '15m Higher-Timeframe trend is BULLISH — Put buying locked to avoid counter-trend short traps.';
     } else if (aboveVwap && spot > ema9) {
       putBuyingLocked = true;
       lockReasonPut = `Spot (₹${spot.toFixed(0)}) holding above VWAP (₹${vwap.toFixed(0)}) & EMA9 — Put buying locked to protect capital.`;
@@ -226,6 +290,12 @@ export class PredictionEngine {
       lockReasonPut,
       intradayTrend,
       candleMomentum,
+      trend15m,
+      mtfAligned,
+      ema9StretchAtr,
+      isOverextended,
+      dailyMoveUsedPct,
+      isDailyExhausted,
       spotAtr: Number(spotAtr.toFixed(2)),
       vwap,
       ema9,
@@ -355,13 +425,16 @@ export class PredictionEngine {
       riskWarnings.push(`Active Short Build-up (option writing) capping this strike`);
     }
 
-    // Check 5: Moneyness Shield (ITM / ATM only for buyers)
+    // Check 5: Moneyness Shield (ITM / ATM only for buyers; bonus for Sweet-Spot ITM 50-150 pts)
+    const isSweetSpotItm = moneyness === 'ITM' && distFromAtm >= 50 && distFromAtm <= 150;
     if (moneyness === 'ITM' || moneyness === 'ATM') {
       confluencePassed++;
-      score += moneyness === 'ITM' ? 12 : 7;
-      reasons.push(moneyness === 'ITM'
-        ? `ITM strike (Delta ${delta.toFixed(2)}) cushioned by intrinsic value`
-        : `ATM strike (Delta ${delta.toFixed(2)}) with active gamma responsiveness`);
+      score += isSweetSpotItm ? 18 : (moneyness === 'ITM' ? (distFromAtm > 200 ? 7 : 12) : 7);
+      reasons.push(isSweetSpotItm
+        ? `Sweet-Spot ITM (${distFromAtm} pts, Delta ${delta.toFixed(2)}) — optimal liquidity & intrinsic cushion`
+        : moneyness === 'ITM'
+          ? `ITM strike (Delta ${delta.toFixed(2)}) cushioned by intrinsic value`
+          : `ATM strike (Delta ${delta.toFixed(2)}) with active gamma responsiveness`);
     } else {
       score -= isExpiryToday ? 35 : 22;
       riskWarnings.push(isExpiryToday ? 'Expiry Day OTM options decay toward ₹0.00' : 'OTM option has zero intrinsic value & high theta burn');
@@ -467,6 +540,26 @@ export class PredictionEngine {
       expectedMove = 'SIDEWAYS';
     }
 
+    // MTF Alignment, Overextension & Daily Exhaustion Guards (prevent chasing extended moves)
+    if (action === 'STRONG_BUY' || action === 'BUY') {
+      if (!regime.mtfAligned) {
+        action = 'NEUTRAL';
+        expectedMove = 'SIDEWAYS';
+        confidenceScore = Math.min(52, confidenceScore);
+        riskWarnings.unshift(`5m & 15m timeframes not aligned (15m: ${regime.trend15m}) — wait for MTF sync.`);
+      } else if (regime.isOverextended) {
+        action = 'NEUTRAL';
+        expectedMove = 'SIDEWAYS';
+        confidenceScore = Math.min(54, confidenceScore);
+        riskWarnings.unshift(`Overextended ${regime.ema9StretchAtr}x ATR from EMA9 — wait for pullback toward ₹${ema9.toFixed(0)}–₹${vwap.toFixed(0)}.`);
+      } else if (regime.isDailyExhausted) {
+        action = 'NEUTRAL';
+        expectedMove = 'SIDEWAYS';
+        confidenceScore = Math.min(52, confidenceScore);
+        riskWarnings.unshift(`${regime.dailyMoveUsedPct}% of implied daily straddle move already used — wait for pullback.`);
+      }
+    }
+
     if (action === 'SELL_WRITE') {
       target1 = Number(Math.max(0.5, entryPrice * 0.60).toFixed(2));
       target2 = Number(Math.max(0.05, entryPrice * 0.25).toFixed(2));
@@ -508,16 +601,23 @@ export class PredictionEngine {
 
     const winProbability = Math.min(86, Math.max(15, Math.round(confidenceScore * 0.92)));
 
-    const nowHour = new Date().getHours();
-    const nowMin = new Date().getMinutes();
-    const totalMins = nowHour * 60 + nowMin;
-
-    let entryTimeWindow = '09:20 AM - 10:45 AM (Morning Momentum)';
-    if (totalMins >= 13 * 60 + 15) {
+    let entryTimeWindow = '09:25 AM - 10:45 AM (Morning Momentum)';
+    if (istTotalMins >= 13 * 60 + 15) {
       entryTimeWindow = '01:15 PM - 02:45 PM (Afternoon Trend)';
-    } else if (totalMins >= 11 * 60 + 15) {
+    } else if (istTotalMins >= 11 * 60 + 15) {
       entryTimeWindow = '11:30 AM - 01:15 PM (Mid-day: Trade Small)';
     }
+
+    const pullLow = Math.min(vwap, ema9) - spotAtr * 0.15;
+    const pullHigh = Math.max(vwap, ema9) + spotAtr * 0.15;
+    const pullbackEntryZone = action === 'SELL_WRITE'
+      ? `Write near ₹${(isCall ? effResistance : effSupport).toFixed(0)} rejection`
+      : `Spot ₹${pullLow.toFixed(0)}–₹${pullHigh.toFixed(0)} (EMA9/VWAP)`;
+
+    const trailTriggerPrice = Number((entryPrice + (target1 - entryPrice) * 0.5).toFixed(1));
+    const profitLadderSummary = action === 'SELL_WRITE'
+      ? `T1: Book 50% @ ₹${target1.toFixed(1)} | Trail SL to Cost | T2: ₹${target2.toFixed(1)}`
+      : `1) Cost-SL @ ₹${trailTriggerPrice} -> 2) Book 60% @ ₹${target1.toFixed(1)} -> 3) Trail 40% to ₹${target2.toFixed(1)}`;
 
     const maxHoldingMinutes = moneyness === 'ITM' ? 45 : moneyness === 'ATM' ? 30 : 20;
     const targetExitTime = `Scale out in ~${moneyness === 'ITM' ? '25-40' : '15-30'} mins`;
@@ -525,8 +625,8 @@ export class PredictionEngine {
     const trailingSlRule = `Move SL to entry (₹${entryPrice.toFixed(1)}) at +${Math.max(6, Math.round(Math.abs(target1Percent) * 0.5))}% gain; exit immediately if NIFTY ${isCall ? 'breaks below' : 'breaks above'} ₹${spotInvalidation}`;
     const entryCondition = action === 'SELL_WRITE'
       ? `Write only near resistance/support rejection with strict SL ₹${stopLoss.toFixed(1)}`
-      : `Enter ONLY if NIFTY holds ${isCall ? 'above' : 'below'} VWAP (₹${vwap.toFixed(0)}) on a 5m close`;
-    const exitStrategyReason = `Book 70% at Target 1 (₹${target1.toFixed(1)}), trail SL to cost for Target 2 (₹${target2.toFixed(1)}). Exit immediately if NIFTY Spot breaches ₹${spotInvalidation} or option hits ₹${stopLoss.toFixed(1)}.`;
+      : `Enter ONLY on pullback to ${pullbackEntryZone} while holding ${isCall ? 'above' : 'below'} VWAP (₹${vwap.toFixed(0)})`;
+    const exitStrategyReason = `3-Step Ladder: Book 60% at Target 1 (₹${target1.toFixed(1)}), trail SL to cost (₹${entryPrice.toFixed(1)}), ride remaining 40% to Target 2 (₹${target2.toFixed(1)}). Exit immediately if NIFTY Spot breaches ₹${spotInvalidation} or option hits ₹${stopLoss.toFixed(1)}.`;
 
     const combinedReasons = riskWarnings.length > 0 && (action === 'AVOID' || action === 'NEUTRAL')
       ? [...riskWarnings, ...reasons]
@@ -545,6 +645,8 @@ export class PredictionEngine {
       entryPrice,
       entryTimeWindow,
       entryCondition,
+      pullbackEntryZone,
+      profitLadderSummary,
       target1,
       target2,
       stopLoss,
@@ -561,6 +663,7 @@ export class PredictionEngine {
       oiBuildUp: oiAnalysis.type,
       oiBuildUpLabel: oiAnalysis.label,
       moneyness,
+      isSweetSpotItm,
       reasons: combinedReasons.slice(0, 4),
       riskWarnings,
       thetaRisk,
@@ -586,7 +689,7 @@ export class PredictionEngine {
     const atm = underlying.atmStrike;
     const keySupport = chain.supportStrike || (atm - 150);
     const keyResistance = chain.resistanceStrike || (atm + 150);
-    const regime = this.analyzeMarketRegime(underlying, indicators);
+    const regime = this.analyzeMarketRegime(underlying, indicators, chain);
 
     for (const row of chain.rows) {
       if (row.ce.ltp !== null && row.ce.ltp > 0) {
@@ -604,14 +707,22 @@ export class PredictionEngine {
       }
     }
 
-    // Strict Buyer Picks: ITM / ATM ONLY, high confluence, never forced in chop/reversal
+    const actionRank = (a: PredictionAction) => (a === 'STRONG_BUY' ? 2 : a === 'BUY' ? 1 : 0);
+    const sortBuyerPicks = (a: StrikePrediction, b: StrikePrediction) =>
+      (actionRank(b.action) - actionRank(a.action)) ||
+      (Number(b.isSweetSpotItm) - Number(a.isSweetSpotItm)) ||
+      (b.confluencePassed - a.confluencePassed) ||
+      (b.confidenceScore - a.confidenceScore) ||
+      (Math.abs(a.strike - atm) - Math.abs(b.strike - atm));
+
+    // Strict Buyer Picks: ITM / ATM ONLY, Sweet-Spot ITM preferred, high confluence
     const callBuys = predictions
       .filter(p => p.optionType === 'CE' && (p.action === 'STRONG_BUY' || p.action === 'BUY') && (p.moneyness === 'ITM' || p.moneyness === 'ATM'))
-      .sort((a, b) => (b.confluencePassed - a.confluencePassed) || (b.confidenceScore - a.confidenceScore));
+      .sort(sortBuyerPicks);
 
     const putBuys = predictions
       .filter(p => p.optionType === 'PE' && (p.action === 'STRONG_BUY' || p.action === 'BUY') && (p.moneyness === 'ITM' || p.moneyness === 'ATM'))
-      .sort((a, b) => (b.confluencePassed - a.confluencePassed) || (b.confidenceScore - a.confidenceScore));
+      .sort(sortBuyerPicks);
 
     const sellers = predictions
       .filter(p => p.action === 'SELL_WRITE')
