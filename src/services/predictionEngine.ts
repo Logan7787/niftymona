@@ -139,7 +139,8 @@ export class PredictionEngine {
   public static analyzeMarketRegime(
     underlying: UnderlyingSnapshot,
     indicators: TechnicalIndicatorData | null,
-    chain?: OptionChainSnapshot
+    chain?: OptionChainSnapshot,
+    eodStudyPreview: boolean = false
   ): MarketRegimeAnalysis {
     const spot = underlying.spotPrice || 25600;
     const changePct = underlying.changePercent ?? 0;
@@ -202,33 +203,35 @@ export class PredictionEngine {
 
     // Overextension & Daily Straddle Exhaustion Guard
     const ema9StretchAtr = Number((Math.abs(spot - ema9) / spotAtr).toFixed(2));
-    const isOverextended = candles.length >= 10 && ema9StretchAtr > 1.85;
+    const isOverextended = candles.length >= 10 && ema9StretchAtr > 2.25;
 
     let dailyMoveUsedPct = 0;
     if (chain) {
       const atmRow = chain.rows.find(r => r.strike === underlying.atmStrike);
       const straddle = (atmRow?.ce?.ltp ?? 0) + (atmRow?.pe?.ltp ?? 0);
-      const impliedMove = Math.max(80, Math.round(straddle > 0 ? straddle * 0.85 : spot * 0.008));
+      const impliedMove = Math.max(110, Math.round(straddle > 0 ? straddle * 0.85 : spot * 0.008));
       const dayHighRef = Math.max(underlying.high || spot, indicators?.dayHigh || spot);
       const dayLowRef = Math.min(underlying.low || spot, indicators?.dayLow || spot);
       dailyMoveUsedPct = Math.min(150, Math.round(((dayHighRef - dayLowRef) / impliedMove) * 100));
     }
-    const isDailyExhausted = dailyMoveUsedPct >= 85;
+    const isDailyExhausted = dailyMoveUsedPct >= 95;
 
-    // Strict Intraday Reversal Locks (never bypass with earlier-day positive change!)
+    // Strict Intraday Reversal Locks (avoid locking BOTH sides on genuine intraday reversals)
     const belowVwap = spot < vwap;
     const aboveVwap = spot > vwap;
     const emaCrossBearish = ema9 < ema20 && spot <= ema9;
     const emaCrossBullish = ema9 > ema20 && spot >= ema9;
+    const confirmedIntradayBullReversal = aboveVwap && spot > ema9 && ema9 > ema20 && macdHist > 0;
+    const confirmedIntradayBearReversal = belowVwap && spot < ema9 && ema9 < ema20 && macdHist < 0;
     const mtfAligned =
       trend15m === 'NEUTRAL' ||
-      (trend15m === 'BULLISH' && aboveVwap && ema9 > ema20) ||
-      (trend15m === 'BEARISH' && belowVwap && ema9 < ema20);
+      (trend15m === 'BULLISH' && aboveVwap && ema9 >= ema20) ||
+      (trend15m === 'BEARISH' && belowVwap && ema9 <= ema20);
 
     const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
     const istMinutes = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
-    const isMarketClosed = underlying.marketStatus === 'CLOSED';
-    const isOpeningNoise = istMinutes >= 9 * 60 + 15 && istMinutes < 9 * 60 + 25;
+    const isMarketClosed = !eodStudyPreview && underlying.marketStatus === 'CLOSED';
+    const isOpeningNoise = !eodStudyPreview && istMinutes >= 9 * 60 + 15 && istMinutes < 9 * 60 + 25;
 
     let callBuyingLocked = false;
     let lockReasonCall = '';
@@ -238,12 +241,12 @@ export class PredictionEngine {
     } else if (isOpeningNoise) {
       callBuyingLocked = true;
       lockReasonCall = 'Opening 10-min volatility trap (09:15–09:25 IST) — wait for 5m stabilization.';
-    } else if (trend15m === 'BEARISH') {
-      callBuyingLocked = true;
-      lockReasonCall = '15m Higher-Timeframe trend is BEARISH — Call buying locked to avoid counter-trend bounce traps.';
     } else if (belowVwap && spot < ema9) {
       callBuyingLocked = true;
       lockReasonCall = `Spot (₹${spot.toFixed(0)}) broke below VWAP (₹${vwap.toFixed(0)}) & EMA9 — Call buying locked to protect capital.`;
+    } else if (trend15m === 'BEARISH' && !confirmedIntradayBullReversal) {
+      callBuyingLocked = true;
+      lockReasonCall = '15m Higher-Timeframe trend is BEARISH without full VWAP+EMA+MACD reversal — Call buying locked.';
     } else if (candleMomentum === 'BEARISH' && (emaCrossBearish || macdHist < 0)) {
       callBuyingLocked = true;
       lockReasonCall = `Intraday 5m candle breakdown with negative momentum — Call buying locked even if day is green (${changePct.toFixed(2)}%).`;
@@ -260,12 +263,12 @@ export class PredictionEngine {
     } else if (isOpeningNoise) {
       putBuyingLocked = true;
       lockReasonPut = 'Opening 10-min volatility trap (09:15–09:25 IST) — wait for 5m stabilization.';
-    } else if (trend15m === 'BULLISH') {
-      putBuyingLocked = true;
-      lockReasonPut = '15m Higher-Timeframe trend is BULLISH — Put buying locked to avoid counter-trend short traps.';
     } else if (aboveVwap && spot > ema9) {
       putBuyingLocked = true;
       lockReasonPut = `Spot (₹${spot.toFixed(0)}) holding above VWAP (₹${vwap.toFixed(0)}) & EMA9 — Put buying locked to protect capital.`;
+    } else if (trend15m === 'BULLISH' && !confirmedIntradayBearReversal) {
+      putBuyingLocked = true;
+      lockReasonPut = '15m Higher-Timeframe trend is BULLISH without full VWAP+EMA+MACD breakdown — Put buying locked.';
     } else if (candleMomentum === 'BULLISH' && (emaCrossBullish || macdHist > 0)) {
       putBuyingLocked = true;
       lockReasonPut = `Intraday 5m candle breakout with positive momentum — Put buying locked.`;
@@ -318,7 +321,8 @@ export class PredictionEngine {
     pcr: number,
     supportStrike?: number,
     resistanceStrike?: number,
-    regimeInput?: MarketRegimeAnalysis
+    regimeInput?: MarketRegimeAnalysis,
+    eodStudyPreview: boolean = false
   ): StrikePrediction {
     const ltp = contract.ltp || 1.0;
     const priceChange = contract.change || 0;
@@ -349,8 +353,8 @@ export class PredictionEngine {
       (contract.expiry && contract.expiry.startsWith(todayStr)) ||
       (underlying.availableExpiries && underlying.availableExpiries[0] === todayStr)
     );
-    const isLateSession = underlying.marketStatus !== 'CLOSED' && (isExpiryToday ? istTotalMins >= 14 * 60 + 15 : istTotalMins >= 14 * 60 + 45);
-    const isExpiryAtmAfternoon = isExpiryToday && moneyness === 'ATM' && istTotalMins >= 11 * 60 + 30;
+    const isLateSession = !eodStudyPreview && underlying.marketStatus !== 'CLOSED' && (isExpiryToday ? istTotalMins >= 14 * 60 + 15 : istTotalMins >= 14 * 60 + 45);
+    const isExpiryAtmAfternoon = !eodStudyPreview && isExpiryToday && moneyness === 'ATM' && istTotalMins >= 11 * 60 + 30;
 
     const thetaRisk: 'LOW' | 'MEDIUM' | 'HIGH' = isExpiryToday && moneyness === 'OTM'
       ? 'HIGH'
@@ -401,12 +405,12 @@ export class PredictionEngine {
     }
 
     // Check 3: Healthy RSI Zone (Avoid chasing overbought/oversold extremes)
-    const rsiHealthy = isCall ? (rsi >= 51 && rsi <= 72) : (rsi <= 49 && rsi >= 28);
+    const rsiHealthy = isCall ? (rsi >= 50 && rsi <= 75) : (rsi <= 50 && rsi >= 25);
     if (rsiHealthy) {
       confluencePassed++;
       score += 10;
       reasons.push(`RSI (${rsi.toFixed(1)}) is in healthy trend zone without exhaustion`);
-    } else if ((isCall && rsi > 74) || (!isCall && rsi < 26)) {
+    } else if ((isCall && rsi > 77) || (!isCall && rsi < 23)) {
       score -= 10;
       riskWarnings.push(`RSI (${rsi.toFixed(1)}) is stretched — high snapback reversal risk`);
     }
@@ -440,16 +444,19 @@ export class PredictionEngine {
       riskWarnings.push(isExpiryToday ? 'Expiry Day OTM options decay toward ₹0.00' : 'OTM option has zero intrinsic value & high theta burn');
     }
 
-    // Check 6: Room to Nearest OI Resistance / Support Wall
-    const wallDistancePts = isCall ? (effResistance - spot) : (spot - effSupport);
-    const hasWallRoom = wallDistancePts >= spotAtr * 1.15;
+    // Check 6: Room to Nearest OI Resistance / Support Wall (avoid treating ATM straddle OI as a hard wall)
+    const effectiveWall = isCall
+      ? (effResistance <= atm ? atm + 150 : effResistance)
+      : (effSupport >= atm ? atm - 150 : effSupport);
+    const wallDistancePts = isCall ? (effectiveWall - spot) : (spot - effectiveWall);
+    const hasWallRoom = wallDistancePts >= spotAtr * 1.05;
     if (hasWallRoom) {
       confluencePassed++;
       score += 8;
-      reasons.push(`Clear ${Math.round(wallDistancePts)} pts runway before ${isCall ? `Call wall ${effResistance}` : `Put floor ${effSupport}`}`);
+      reasons.push(`Clear ${Math.round(wallDistancePts)} pts runway before ${isCall ? `Call wall ${effectiveWall}` : `Put floor ${effectiveWall}`}`);
     } else {
-      score -= 12;
-      riskWarnings.push(`Spot is too close (${Math.round(wallDistancePts)} pts) to ${isCall ? `Resistance ${effResistance}` : `Support ${effSupport}`}`);
+      score -= 8;
+      riskWarnings.push(`Spot is close (${Math.round(wallDistancePts)} pts) to ${isCall ? `Resistance ${effectiveWall}` : `Support ${effectiveWall}`}`);
     }
 
     // Check 7: Bid-Ask Spread & Liquidity Quality
@@ -487,7 +494,7 @@ export class PredictionEngine {
     let expectedMove: 'BULLISH' | 'BEARISH' | 'SIDEWAYS' = 'SIDEWAYS';
     let confidenceScore = Math.min(90, Math.max(12, Math.round(score)));
 
-    if (underlying.marketStatus === 'CLOSED') {
+    if (!eodStudyPreview && underlying.marketStatus === 'CLOSED') {
       action = 'AVOID';
       expectedMove = 'SIDEWAYS';
       confidenceScore = 0;
@@ -526,10 +533,10 @@ export class PredictionEngine {
       action = 'AVOID';
       expectedMove = isCall ? 'BEARISH' : 'BULLISH';
       confidenceScore = Math.min(28, confidenceScore);
-    } else if (confluencePassed >= 6 && confidenceScore >= 76 && (moneyness === 'ITM' || (!isExpiryToday && moneyness === 'ATM'))) {
+    } else if (confluencePassed >= 6 && confidenceScore >= 75 && (moneyness === 'ITM' || (!isExpiryToday && moneyness === 'ATM'))) {
       action = 'STRONG_BUY';
       expectedMove = isCall ? 'BULLISH' : 'BEARISH';
-    } else if (confluencePassed >= (isExpiryToday ? 6 : 5) && confidenceScore >= (isExpiryToday ? 70 : 62) && (moneyness === 'ITM' || moneyness === 'ATM')) {
+    } else if (confluencePassed >= (isExpiryToday ? 5 : 5) && confidenceScore >= (isExpiryToday ? 66 : 60) && (moneyness === 'ITM' || moneyness === 'ATM')) {
       action = 'BUY';
       expectedMove = isCall ? 'BULLISH' : 'BEARISH';
     } else if (confidenceScore <= 38 && moneyness === 'OTM') {
@@ -540,23 +547,37 @@ export class PredictionEngine {
       expectedMove = 'SIDEWAYS';
     }
 
-    // MTF Alignment, Overextension & Daily Exhaustion Guards (prevent chasing extended moves)
+    // MTF Alignment, Overextension & Daily Exhaustion Guards
+    // Softly cap STRONG_BUY -> BUY on moderate stretch or MTF transition; block to NEUTRAL only on extreme exhaustion
     if (action === 'STRONG_BUY' || action === 'BUY') {
-      if (!regime.mtfAligned) {
-        action = 'NEUTRAL';
-        expectedMove = 'SIDEWAYS';
-        confidenceScore = Math.min(52, confidenceScore);
-        riskWarnings.unshift(`5m & 15m timeframes not aligned (15m: ${regime.trend15m}) — wait for MTF sync.`);
-      } else if (regime.isOverextended) {
+      const mtfConflicting =
+        (isCall && regime.trend15m === 'BEARISH') ||
+        (!isCall && regime.trend15m === 'BULLISH');
+      const isExtremeStretch = regime.ema9StretchAtr > 2.75;
+      const isExtremeDailyRange = regime.dailyMoveUsedPct >= 115;
+
+      if (isExtremeStretch) {
         action = 'NEUTRAL';
         expectedMove = 'SIDEWAYS';
         confidenceScore = Math.min(54, confidenceScore);
-        riskWarnings.unshift(`Overextended ${regime.ema9StretchAtr}x ATR from EMA9 — wait for pullback toward ₹${ema9.toFixed(0)}–₹${vwap.toFixed(0)}.`);
-      } else if (regime.isDailyExhausted) {
+        riskWarnings.unshift(`Extreme stretch (${regime.ema9StretchAtr}x ATR from EMA9) — wait for pullback toward ₹${ema9.toFixed(0)}–₹${vwap.toFixed(0)}.`);
+      } else if (isExtremeDailyRange) {
         action = 'NEUTRAL';
         expectedMove = 'SIDEWAYS';
         confidenceScore = Math.min(52, confidenceScore);
-        riskWarnings.unshift(`${regime.dailyMoveUsedPct}% of implied daily straddle move already used — wait for pullback.`);
+        riskWarnings.unshift(`${regime.dailyMoveUsedPct}% of implied daily straddle move consumed — wait for pullback.`);
+      } else if (!regime.mtfAligned || mtfConflicting || regime.isOverextended || regime.isDailyExhausted) {
+        if (action === 'STRONG_BUY') {
+          action = 'BUY';
+        }
+        confidenceScore = Math.min(72, Math.max(60, confidenceScore - 6));
+        if (mtfConflicting || !regime.mtfAligned) {
+          riskWarnings.unshift(`15m MTF (${regime.trend15m}) still transitioning — prefer pullback confirmation or lighter size.`);
+        } else if (regime.isOverextended) {
+          riskWarnings.unshift(`Spot stretched ${regime.ema9StretchAtr}x ATR from EMA9 — enter closer to ₹${ema9.toFixed(0)} pullback zone.`);
+        } else if (regime.isDailyExhausted) {
+          riskWarnings.unshift(`${regime.dailyMoveUsedPct}% of daily implied move already used — trail SL tighter.`);
+        }
       }
     }
 
@@ -679,29 +700,31 @@ export class PredictionEngine {
   public static generateMarketPredictions(
     chain: OptionChainSnapshot,
     underlying: UnderlyingSnapshot,
-    indicators: TechnicalIndicatorData | null
+    indicators: TechnicalIndicatorData | null,
+    options?: { eodStudyPreview?: boolean }
   ): {
     predictions: StrikePrediction[];
     summary: MarketPredictionSummary;
   } {
+    const eodStudyPreview = Boolean(options?.eodStudyPreview);
     const predictions: StrikePrediction[] = [];
     const pcr = chain.oiPcr || 1.0;
     const atm = underlying.atmStrike;
     const keySupport = chain.supportStrike || (atm - 150);
     const keyResistance = chain.resistanceStrike || (atm + 150);
-    const regime = this.analyzeMarketRegime(underlying, indicators, chain);
+    const regime = this.analyzeMarketRegime(underlying, indicators, chain, eodStudyPreview);
 
     for (const row of chain.rows) {
       if (row.ce.ltp !== null && row.ce.ltp > 0) {
         const cePred = this.predictContract(
-          row.ce, row.strike, 'CE', underlying, indicators, pcr, keySupport, keyResistance, regime
+          row.ce, row.strike, 'CE', underlying, indicators, pcr, keySupport, keyResistance, regime, eodStudyPreview
         );
         predictions.push(cePred);
       }
 
       if (row.pe.ltp !== null && row.pe.ltp > 0) {
         const pePred = this.predictContract(
-          row.pe, row.strike, 'PE', underlying, indicators, pcr, keySupport, keyResistance, regime
+          row.pe, row.strike, 'PE', underlying, indicators, pcr, keySupport, keyResistance, regime, eodStudyPreview
         );
         predictions.push(pePred);
       }
@@ -732,7 +755,7 @@ export class PredictionEngine {
     const todayIstStr = istNow.toISOString().split('T')[0];
     const isExpiryToday = underlying.nearestExpiry === todayIstStr;
     const isExpiryPinned = isExpiryToday && chain.maxPainStrike > 0 && Math.abs(underlying.spotPrice - chain.maxPainStrike) <= 40 && regime.spotAtr < 30;
-    const isMarketClosed = underlying.marketStatus === 'CLOSED';
+    const isMarketClosed = !eodStudyPreview && underlying.marketStatus === 'CLOSED';
 
     const topCallPick = (!isMarketClosed && !isExpiryPinned && callBuys.length > 0) ? callBuys[0] : null;
     const topPutPick = (!isMarketClosed && !isExpiryPinned && putBuys.length > 0) ? putBuys[0] : null;

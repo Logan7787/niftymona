@@ -39,6 +39,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
   const [selectedFilter, setSelectedFilter] = useState<'ALL' | 'SWEET_SPOT' | 'SAFE_ITM' | 'BUY_CE' | 'BUY_PE' | 'NEAR_ATM' | 'HIGH_CONFIDENCE' | 'WRITERS'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedPrediction, setSelectedPrediction] = useState<StrikePrediction | null>(null);
+  const [eodStudyPreview, setEodStudyPreview] = useState<boolean>(false);
   const [showAlertsModal, setShowAlertsModal] = useState<boolean>(false);
   const [activeAlerts, setActiveAlerts] = useState<LiveAlert[]>(() => alertManager.getAllAlerts());
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() => {
@@ -57,8 +58,10 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
     if (!optionChain || !underlying) {
       return { predictions: [], summary: null };
     }
-    return PredictionEngine.generateMarketPredictions(optionChain, underlying, indicators);
-  }, [optionChain, underlying, indicators]);
+    return PredictionEngine.generateMarketPredictions(optionChain, underlying, indicators, {
+      eodStudyPreview: underlying.marketStatus === 'CLOSED' && eodStudyPreview,
+    });
+  }, [optionChain, underlying, indicators, eodStudyPreview]);
 
   const atmStrike = underlying?.atmStrike || 23450;
 
@@ -209,14 +212,28 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
   return (
     <div className="p-2 sm:p-4 space-y-4 font-mono max-w-7xl mx-auto relative">
       {underlying.marketStatus === 'CLOSED' && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
           <div className="flex items-center gap-2 font-bold">
             <ShieldAlert className="h-4 w-4 shrink-0" />
             <span>
-              NSE MARKET CLOSED (Post 03:30 PM IST / Weekend) — New intraday Call/Put trade recommendations are locked until 09:15 AM IST.
+              {eodStudyPreview
+                ? 'EOD STUDY PREVIEW ACTIVE (Market Closed) — Showing how closing prices & indicators score without triggering live alerts.'
+                : 'NSE MARKET CLOSED (Post 03:30 PM IST / Weekend) — New intraday Call/Put trade recommendations are locked until 09:15 AM IST.'}
             </span>
           </div>
-          <span className="px-2 py-0.5 rounded bg-amber-500/20 text-[10px] font-extrabold shrink-0">MARKET CLOSED</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setEodStudyPreview(v => !v)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                eodStudyPreview
+                  ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
+                  : 'bg-white/80 dark:bg-terminal-850 text-amber-700 dark:text-amber-300 border-amber-500/40 hover:border-amber-500'
+              }`}
+            >
+              {eodStudyPreview ? 'Lock Post-Market Mode' : '🔍 Preview Closing Setups'}
+            </button>
+            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-[10px] font-extrabold shrink-0">MARKET CLOSED</span>
+          </div>
         </div>
       )}
 
