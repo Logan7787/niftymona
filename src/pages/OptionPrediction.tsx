@@ -102,8 +102,8 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
     const ACTION_PRIORITY: Record<string, number> = {
       'STRONG_BUY': 1,
       'BUY': 2,
-      'SELL_WRITE': 3,
-      'NEUTRAL': 4,
+      'NEUTRAL': 3,
+      'SELL_WRITE': 4,
       'AVOID': 5,
     };
 

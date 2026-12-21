@@ -216,17 +216,25 @@ export class PredictionEngine {
     }
     const isDailyExhausted = dailyMoveUsedPct >= 95;
 
-    // Strict Intraday Reversal Locks (avoid locking BOTH sides on genuine intraday reversals)
+    // Strict Intraday Reversal Locks (factor in today's session candles early so yesterday's EMAs don't deadlock morning trend)
+    const sessionCandles = IndicatorService.getSessionCandles(candles);
+    const sessionCloses = sessionCandles.map(c => c.close);
+    const sessionEma5 = sessionCloses.length >= 2 ? IndicatorService.calculateEMA(sessionCloses, Math.min(5, sessionCloses.length)) : spot;
+    const sessionEma13 = sessionCloses.length >= 2 ? IndicatorService.calculateEMA(sessionCloses, Math.min(13, sessionCloses.length)) : vwap;
+    const isEarlySession = sessionCandles.length > 0 && sessionCandles.length < 24;
+
     const belowVwap = spot < vwap;
     const aboveVwap = spot > vwap;
+    const bullIntradayOk = spot >= vwap && spot >= ema9 && (ema9 >= ema20 || (isEarlySession && sessionEma5 >= sessionEma13));
+    const bearIntradayOk = spot <= vwap && spot <= ema9 && (ema9 <= ema20 || (isEarlySession && sessionEma5 <= sessionEma13));
     const emaCrossBearish = ema9 < ema20 && spot <= ema9;
     const emaCrossBullish = ema9 > ema20 && spot >= ema9;
-    const confirmedIntradayBullReversal = aboveVwap && spot > ema9 && ema9 > ema20 && macdHist > 0;
-    const confirmedIntradayBearReversal = belowVwap && spot < ema9 && ema9 < ema20 && macdHist < 0;
+    const confirmedIntradayBullReversal = aboveVwap && spot > ema9 && (ema9 > ema20 || (isEarlySession && sessionEma5 > sessionEma13)) && (macdHist > 0 || candleMomentum === 'BULLISH');
+    const confirmedIntradayBearReversal = belowVwap && spot < ema9 && (ema9 < ema20 || (isEarlySession && sessionEma5 < sessionEma13)) && (macdHist < 0 || candleMomentum === 'BEARISH');
     const mtfAligned =
       trend15m === 'NEUTRAL' ||
-      (trend15m === 'BULLISH' && aboveVwap && ema9 >= ema20) ||
-      (trend15m === 'BEARISH' && belowVwap && ema9 <= ema20);
+      (trend15m === 'BULLISH' && aboveVwap && (ema9 >= ema20 || bullIntradayOk)) ||
+      (trend15m === 'BEARISH' && belowVwap && (ema9 <= ema20 || bearIntradayOk));
 
     const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
     const istMinutes = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
@@ -244,12 +252,12 @@ export class PredictionEngine {
     } else if (belowVwap && spot < ema9) {
       callBuyingLocked = true;
       lockReasonCall = `Spot (₹${spot.toFixed(0)}) broke below VWAP (₹${vwap.toFixed(0)}) & EMA9 — Call buying locked to protect capital.`;
-    } else if (trend15m === 'BEARISH' && !confirmedIntradayBullReversal) {
+    } else if (trend15m === 'BEARISH' && !confirmedIntradayBullReversal && !bullIntradayOk) {
       callBuyingLocked = true;
-      lockReasonCall = '15m Higher-Timeframe trend is BEARISH without full VWAP+EMA+MACD reversal — Call buying locked.';
-    } else if (candleMomentum === 'BEARISH' && (emaCrossBearish || macdHist < 0)) {
+      lockReasonCall = '15m Higher-Timeframe trend is BEARISH without full VWAP+EMA reversal — Call buying locked.';
+    } else if (candleMomentum === 'BEARISH' && (emaCrossBearish || belowVwap)) {
       callBuyingLocked = true;
-      lockReasonCall = `Intraday 5m candle breakdown with negative momentum — Call buying locked even if day is green (${changePct.toFixed(2)}%).`;
+      lockReasonCall = `Intraday 5m candle breakdown below VWAP/EMA9 — Call buying locked even if day is green (${changePct.toFixed(2)}%).`;
     } else if (changePct <= -0.25 && belowVwap) {
       callBuyingLocked = true;
       lockReasonCall = `Index down ${changePct.toFixed(2)}% below VWAP — Call buying blocked.`;
@@ -266,12 +274,12 @@ export class PredictionEngine {
     } else if (aboveVwap && spot > ema9) {
       putBuyingLocked = true;
       lockReasonPut = `Spot (₹${spot.toFixed(0)}) holding above VWAP (₹${vwap.toFixed(0)}) & EMA9 — Put buying locked to protect capital.`;
-    } else if (trend15m === 'BULLISH' && !confirmedIntradayBearReversal) {
+    } else if (trend15m === 'BULLISH' && !confirmedIntradayBearReversal && !bearIntradayOk) {
       putBuyingLocked = true;
-      lockReasonPut = '15m Higher-Timeframe trend is BULLISH without full VWAP+EMA+MACD breakdown — Put buying locked.';
-    } else if (candleMomentum === 'BULLISH' && (emaCrossBullish || macdHist > 0)) {
+      lockReasonPut = '15m Higher-Timeframe trend is BULLISH without full VWAP+EMA breakdown — Put buying locked.';
+    } else if (candleMomentum === 'BULLISH' && (emaCrossBullish || aboveVwap)) {
       putBuyingLocked = true;
-      lockReasonPut = `Intraday 5m candle breakout with positive momentum — Put buying locked.`;
+      lockReasonPut = `Intraday 5m candle breakout above VWAP/EMA9 — Put buying locked.`;
     } else if (changePct >= 0.25 && aboveVwap) {
       putBuyingLocked = true;
       lockReasonPut = `Index up +${changePct.toFixed(2)}% above VWAP — Put buying blocked.`;
@@ -279,9 +287,9 @@ export class PredictionEngine {
 
     const intradayTrend: 'BULLISH' | 'BEARISH' | 'CHOPPY' = isChoppy
       ? 'CHOPPY'
-      : aboveVwap && ema9 >= ema20 && !callBuyingLocked
+      : bullIntradayOk && !callBuyingLocked
         ? 'BULLISH'
-        : belowVwap && ema9 <= ema20 && !putBuyingLocked
+        : bearIntradayOk && !putBuyingLocked
           ? 'BEARISH'
           : 'CHOPPY';
 
@@ -372,33 +380,34 @@ export class PredictionEngine {
     const effSupport = supportStrike || (atm - 150);
     const effResistance = resistanceStrike || (atm + 150);
 
-    // Check 1: Strict Intraday Trend & VWAP Alignment
+    // Check 1: Strict Intraday Trend & VWAP Alignment (supports session-anchored morning trends)
     const trendAligned = isCall
-      ? spot >= vwap && ema9 >= ema20 && !regime.callBuyingLocked
-      : spot <= vwap && ema9 <= ema20 && !regime.putBuyingLocked;
+      ? spot >= vwap && (ema9 >= ema20 || regime.intradayTrend === 'BULLISH') && !regime.callBuyingLocked
+      : spot <= vwap && (ema9 <= ema20 || regime.intradayTrend === 'BEARISH') && !regime.putBuyingLocked;
 
     if (trendAligned) {
       confluencePassed++;
       score += 14;
       reasons.push(isCall
-        ? `Spot (₹${spot.toFixed(0)}) holding above VWAP (₹${vwap.toFixed(0)}) & EMA9 > EMA20`
-        : `Spot (₹${spot.toFixed(0)}) trading below VWAP (₹${vwap.toFixed(0)}) & EMA9 < EMA20`);
+        ? `Spot (₹${spot.toFixed(0)}) holding above VWAP (₹${vwap.toFixed(0)}) & intraday trend`
+        : `Spot (₹${spot.toFixed(0)}) trading below VWAP (₹${vwap.toFixed(0)}) & intraday trend`);
     } else {
       score -= 18;
       riskWarnings.push(isCall ? (regime.lockReasonCall || 'Spot not holding above VWAP + EMA9') : (regime.lockReasonPut || 'Spot not holding below VWAP + EMA9'));
     }
 
-    // Check 2: 5m Candle Momentum & MACD Histogram
+    // Check 2: 5m Candle Momentum, Intraday Premium Strength & MACD Histogram
+    const optionIntradayUp = contract.open ? ltp > contract.open : priceChange > 0;
     const momentumAligned = isCall
-      ? (regime.candleMomentum === 'BULLISH' || macdHist > 0) && regime.candleMomentum !== 'BEARISH' && regime.recentRejection !== 'BEARISH_REJECTION'
-      : (regime.candleMomentum === 'BEARISH' || macdHist < 0) && regime.candleMomentum !== 'BULLISH' && regime.recentRejection !== 'BULLISH_REJECTION';
+      ? (regime.candleMomentum === 'BULLISH' || macdHist > 0 || (regime.intradayTrend === 'BULLISH' && optionIntradayUp)) && regime.candleMomentum !== 'BEARISH' && regime.recentRejection !== 'BEARISH_REJECTION'
+      : (regime.candleMomentum === 'BEARISH' || macdHist < 0 || (regime.intradayTrend === 'BEARISH' && optionIntradayUp)) && regime.candleMomentum !== 'BULLISH' && regime.recentRejection !== 'BULLISH_REJECTION';
 
     if (momentumAligned) {
       confluencePassed++;
       score += 12;
       reasons.push(`5m candle structure & MACD (${macdHist.toFixed(2)}) confirm ${isCall ? 'upward' : 'downward'} push`);
     } else {
-      score -= 12;
+      score -= 10;
       if (regime.recentRejection !== 'NONE') {
         riskWarnings.push(`Recent 5m candle shows ${regime.recentRejection === 'BEARISH_REJECTION' ? 'upper wick supply rejection' : 'lower wick demand bounce'}`);
       }
@@ -415,17 +424,18 @@ export class PredictionEngine {
       riskWarnings.push(`RSI (${rsi.toFixed(1)}) is stretched — high snapback reversal risk`);
     }
 
-    // Check 4: OI Flow & PCR Support
+    // Check 4: OI Flow & PCR Support (handles fresh session when oiChange=0 before delta builds)
+    const neutralOiFallback = oiChange === 0 && ((isCall ? pcr >= 0.96 : pcr <= 1.04) || optionIntradayUp);
     const oiSupports = isCall
-      ? (pcr >= 1.02 || oiAnalysis.type === 'LONG_BUILDUP' || oiAnalysis.type === 'SHORT_COVERING') && oiAnalysis.type !== 'SHORT_BUILDUP'
-      : (pcr <= 0.92 || oiAnalysis.type === 'LONG_BUILDUP' || oiAnalysis.type === 'SHORT_COVERING') && oiAnalysis.type !== 'SHORT_BUILDUP';
+      ? (pcr >= 1.02 || oiAnalysis.type === 'LONG_BUILDUP' || oiAnalysis.type === 'SHORT_COVERING' || neutralOiFallback) && oiAnalysis.type !== 'SHORT_BUILDUP'
+      : (pcr <= 0.92 || oiAnalysis.type === 'LONG_BUILDUP' || oiAnalysis.type === 'SHORT_COVERING' || neutralOiFallback) && oiAnalysis.type !== 'SHORT_BUILDUP';
 
     if (oiSupports) {
       confluencePassed++;
       score += 10;
       reasons.push(`OI PCR (${pcr.toFixed(2)}) & ${oiAnalysis.type.replace('_', ' ')} align`);
-    } else if (oiAnalysis.type === 'SHORT_BUILDUP') {
-      score -= 14;
+    } else if (oiAnalysis.type === 'SHORT_BUILDUP' && !trendAligned) {
+      score -= 12;
       riskWarnings.push(`Active Short Build-up (option writing) capping this strike`);
     }
 
@@ -516,7 +526,8 @@ export class PredictionEngine {
       confidenceScore = Math.min(34, confidenceScore);
       riskWarnings.unshift('Expiry Day afternoon ATM trap — ATM carries zero intrinsic value; trade ITM only.');
     } else if (moneyness === 'OTM' && distFromAtm > 50) {
-      if (confidenceScore <= 42 && thetaRisk === 'HIGH') {
+      const alignedForWrite = regime.isChoppy || (isCall && regime.callBuyingLocked) || (!isCall && regime.putBuyingLocked);
+      if (distFromAtm >= 100 && confidenceScore <= 38 && thetaRisk === 'HIGH' && alignedForWrite) {
         action = 'SELL_WRITE';
         expectedMove = isCall ? 'BEARISH' : 'BULLISH';
       } else {
