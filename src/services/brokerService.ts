@@ -16,6 +16,7 @@ import {
 } from './marketEngine';
 import { generateTOTP } from './totp';
 import { angelScripService, angelToIsoExpiry, isoToAngelExpiry } from './angelScripService';
+import { PredictionEngine } from './predictionEngine';
 
 export interface UpstoxStoredCreds {
   apiKey: string;
@@ -1582,8 +1583,9 @@ class BrokerService {
     this.indicators = IndicatorService.computeIndicatorSnapshot(
       this.spotCandles, '5m', this.spotPrevClose, 'NIFTY 50'
     );
-    const chain = this.getOptionChainSnapshot(5);
-    this.signal = SignalService.evaluateSignal({
+    const underlying = this.getUnderlyingSnapshot();
+    const chain = this.getOptionChainSnapshot(10);
+    const sig = SignalService.evaluateSignal({
       underlyingPrice: this.spotPrice,
       atmStrike: this.currentAtmStrike,
       expiry: chain.selectedExpiry,
@@ -1591,6 +1593,44 @@ class BrokerService {
       chain,
       feedFreshness: this.activeProvider === 'mock' ? 'SIMULATED' : 'LIVE',
     });
+
+    // Cross-verify Signals & Alerts with PredictionEngine shields so conflicting alerts cannot fire
+    const pred = PredictionEngine.generateMarketPredictions(chain, underlying, this.indicators);
+    if (sig.direction === 'BULLISH_BIAS') {
+      const pick = pred.summary.topCallPick;
+      if (!pick) {
+        sig.direction = 'NEUTRAL';
+        sig.suggestedContract = `WAIT (${this.currentAtmStrike} ATM)`;
+        sig.confidence = Math.min(38, sig.confidence ?? 0);
+        sig.primaryReason = pred.summary.regime.lockReasonCall || pred.summary.summaryRationale;
+      } else {
+        sig.atmStrike = pick.strike;
+        sig.suggestedContract = pick.symbol;
+        sig.contractLtp = pick.ltp;
+        sig.targetPrice = pick.target1;
+        sig.stopLossPrice = pick.stopLoss;
+        sig.spotInvalidation = pick.spotInvalidation;
+        sig.riskRewardRatio = pick.riskReward;
+      }
+    } else if (sig.direction === 'BEARISH_BIAS') {
+      const pick = pred.summary.topPutPick;
+      if (!pick) {
+        sig.direction = 'NEUTRAL';
+        sig.suggestedContract = `WAIT (${this.currentAtmStrike} ATM)`;
+        sig.confidence = Math.min(38, sig.confidence ?? 0);
+        sig.primaryReason = pred.summary.regime.lockReasonPut || pred.summary.summaryRationale;
+      } else {
+        sig.atmStrike = pick.strike;
+        sig.suggestedContract = pick.symbol;
+        sig.contractLtp = pick.ltp;
+        sig.targetPrice = pick.target1;
+        sig.stopLossPrice = pick.stopLoss;
+        sig.spotInvalidation = pick.spotInvalidation;
+        sig.riskRewardRatio = pick.riskReward;
+      }
+    }
+
+    this.signal = sig;
   }
 
   private getNseMarketStatus(): MarketStatus {

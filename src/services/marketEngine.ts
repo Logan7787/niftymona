@@ -477,30 +477,81 @@ export class SignalService {
     const vwap = ind?.vwap ?? null;
     const rsi = ind?.rsi14 ?? null;
     const macdHist = ind?.macd?.histogram ?? null;
+    const candles = ind?.candles || [];
+    const atr = Math.max(18, Math.min(85, ind?.atr14 && ind.atr14 > 0 ? ind.atr14 : price * 0.0013));
+
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayIstStr = istNow.toISOString().split('T')[0];
+    const istTotalMins = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+    const isLive = input.feedFreshness === 'LIVE';
+    const isExpiryToday = Boolean(
+      input.expiry === todayIstStr ||
+      input.chain.underlying?.nearestExpiry === todayIstStr
+    );
+
+    const buildBlockedSignal = (reason: string, inv: string, label = `WAIT (${input.atmStrike} ATM)`): SignalOutput => ({
+      id: `sig_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      direction: 'NEUTRAL',
+      underlyingPrice: price,
+      atmStrike: input.atmStrike,
+      expiry: input.expiry,
+      suggestedContract: label,
+      optionType: 'CE',
+      contractLtp: 0,
+      targetPrice: 0,
+      stopLossPrice: 0,
+      spotInvalidation: vwap ?? price,
+      confidence: 0,
+      riskRewardRatio: 'N/A',
+      indicators: { ema9, ema20, vwap, rsi, macdHist, pcr },
+      rulesPassed: [],
+      rulesFailed: [],
+      primaryReason: reason,
+      invalidatingConditions: inv,
+      dataFreshness: isLive ? 'LIVE' : 'SIMULATED',
+    });
 
     if (input.chain.underlying?.marketStatus === 'CLOSED') {
-      return {
-        id: `sig_${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        direction: 'NEUTRAL',
-        underlyingPrice: price,
-        atmStrike: input.atmStrike,
-        expiry: input.expiry,
-        suggestedContract: 'MARKET CLOSED',
-        optionType: 'CE',
-        contractLtp: 0,
-        targetPrice: 0,
-        stopLossPrice: 0,
-        spotInvalidation: vwap ?? price,
-        confidence: 0,
-        riskRewardRatio: 'N/A',
-        indicators: { ema9, ema20, vwap, rsi, macdHist, pcr },
-        rulesPassed: [],
-        rulesFailed: [],
-        primaryReason: 'NSE Market is CLOSED (trading hours: 09:15 AM – 03:30 PM IST). Post-market signals & alerts are paused.',
-        invalidatingConditions: 'Wait for next market open at 09:15 AM IST before entering intraday trades.',
-        dataFreshness: input.feedFreshness === 'LIVE' ? 'LIVE' : 'SIMULATED',
-      };
+      return buildBlockedSignal(
+        'NSE Market is CLOSED (trading hours: 09:15 AM – 03:30 PM IST). Post-market signals & alerts are paused.',
+        'Wait for next market open at 09:15 AM IST before entering intraday trades.',
+        'MARKET CLOSED'
+      );
+    }
+
+    if (isLive && istTotalMins >= 9 * 60 + 15 && istTotalMins < 9 * 60 + 25) {
+      return buildBlockedSignal(
+        'Opening 10-min volatility trap (09:15–09:25 AM IST) — waiting for 5m VWAP stabilization.',
+        'Do not trade first 10 minutes; wait until 09:25 AM IST.'
+      );
+    }
+
+    if (isLive && ((isExpiryToday && istTotalMins >= 14 * 60 + 15) || (!isExpiryToday && istTotalMins >= 14 * 60 + 45))) {
+      return buildBlockedSignal(
+        isExpiryToday
+          ? 'Expiry Day cut-off (after 02:15 PM IST) — extreme gamma/theta crush risk. Buying signals paused.'
+          : 'Late session cut-off (after 02:45 PM IST) — fresh option buying signals paused.',
+        'Protect capital; avoid late-session option buying whipsaws.',
+        'SESSION CUT-OFF'
+      );
+    }
+
+    if (isExpiryToday && input.chain.maxPainStrike > 0 && Math.abs(price - input.chain.maxPainStrike) <= 45 && atr < 32) {
+      return buildBlockedSignal(
+        `Expiry Day Max-Pain Pinning Zone (within ±45 pts of ₹${input.chain.maxPainStrike}) — buyer signals locked to avoid whipsaw.`,
+        'Wait for clean breakout >50 pts away from Max-Pain with expanding ATR.'
+      );
+    }
+
+    const vwapDistPct = vwap && vwap > 0 ? Math.abs(price - vwap) / vwap : 0;
+    const emaSpreadPct = ema9 && ema20 && price > 0 ? Math.abs(ema9 - ema20) / price : 0;
+    const isChoppy = candles.length >= 10 && rsi !== null && rsi >= 46 && rsi <= 54 && vwapDistPct < 0.0007 && emaSpreadPct < 0.00045;
+    if (isChoppy) {
+      return buildBlockedSignal(
+        `Sideways chop detected around VWAP (₹${vwap?.toFixed(0) ?? 0}) — buyer signals paused to prevent theta bleed.`,
+        'Wait for clean 5m breakout away from VWAP + EMA9/EMA20 expansion.'
+      );
     }
 
     const bullishRules: SignalRuleResult[] = [
@@ -585,16 +636,13 @@ export class SignalService {
     let direction: 'BULLISH_BIAS' | 'BEARISH_BIAS' | 'NEUTRAL' | 'WATCHLIST_ALERT' = 'NEUTRAL';
     let activeRules = bullishRules;
 
-    if (bullPassedCount >= 4 && bullPassedCount > bearPassedCount) {
+    const strictBullAnchor = vwap != null && vwap > 0 && price > vwap && ema9 != null && price >= ema9;
+    const strictBearAnchor = vwap != null && vwap > 0 && price < vwap && ema9 != null && price <= ema9;
+
+    if (strictBullAnchor && bullPassedCount >= 4 && bullPassedCount > bearPassedCount) {
       direction = 'BULLISH_BIAS';
       activeRules = bullishRules;
-    } else if (bearPassedCount >= 4 && bearPassedCount > bullPassedCount) {
-      direction = 'BEARISH_BIAS';
-      activeRules = bearishRules;
-    } else if (bullPassedCount === 3 && bearPassedCount <= 1 && vwap != null && price > vwap) {
-      direction = 'BULLISH_BIAS';
-      activeRules = bullishRules;
-    } else if (bearPassedCount === 3 && bullPassedCount <= 1 && vwap != null && price < vwap) {
+    } else if (strictBearAnchor && bearPassedCount >= 4 && bearPassedCount > bullPassedCount) {
       direction = 'BEARISH_BIAS';
       activeRules = bearishRules;
     } else {
@@ -621,7 +669,6 @@ export class SignalService {
 
     const liveOptionLtp = Number((chosenContract?.ltp || 0).toFixed(2));
     const delta = Math.max(0.35, Math.min(0.85, Math.abs(chosenContract?.delta || 0.55)));
-    const atr = Math.max(18, Math.min(85, ind?.atr14 && ind.atr14 > 0 ? ind.atr14 : price * 0.0013));
 
     let optTarget = 0;
     let optSl = 0;

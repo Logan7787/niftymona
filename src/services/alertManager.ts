@@ -173,6 +173,11 @@ class AlertManager {
   private autoSignalEnabled: boolean = true;
   private lastSignalDirection: string = 'NEUTRAL';
   private lastSignalAlertTimeMs: number = 0;
+  private lastConfirmedDir: 'BULLISH_BIAS' | 'BEARISH_BIAS' | null = null;
+  private lastConfirmedAtByDir: Record<'BULLISH_BIAS' | 'BEARISH_BIAS', number> = {
+    BULLISH_BIAS: 0,
+    BEARISH_BIAS: 0,
+  };
 
   private STORAGE_KEY = 'nifty_live_option_alerts_v1';
   private THRESHOLD_KEY = 'nifty_threshold_alerts_v1';
@@ -657,24 +662,28 @@ class AlertManager {
   }
 
   /**
-   * Auto-alerts when the quantitative signal confirms a strong Bullish or Bearish setup
+   * Auto-alerts when the quantitative signal confirms a strong Bullish or Bearish setup.
+   * Uses a 10-minute anti-churn cooldown per direction so NEUTRAL flickers don't re-fire after SL hits.
    */
   public evaluateSignalChange(signal: SignalOutput | null): void {
     if (!this.autoSignalEnabled || !signal) return;
     const dir = signal.direction;
 
-    if (dir === 'NEUTRAL') {
+    if (dir !== 'BULLISH_BIAS' && dir !== 'BEARISH_BIAS') {
       this.lastSignalDirection = 'NEUTRAL';
       return;
     }
 
     const now = Date.now();
-    const cooldownPassed = now - this.lastSignalAlertTimeMs > 3 * 60 * 1000;
-    const directionChanged = dir !== this.lastSignalDirection;
+    const minSameDirCooldownMs = 10 * 60 * 1000;
+    const dirFlipped = this.lastConfirmedDir !== null && this.lastConfirmedDir !== dir;
+    const sameDirCooldownPassed = now - (this.lastConfirmedAtByDir[dir] || 0) >= minSameDirCooldownMs;
 
-    if ((directionChanged || cooldownPassed) && signal.rulesPassed.length >= 4 && signal.contractLtp > 0) {
+    if ((dirFlipped || sameDirCooldownPassed) && signal.rulesPassed.length >= 4 && (signal.confidence ?? 0) >= 65 && signal.contractLtp > 0) {
       this.lastSignalDirection = dir;
+      this.lastConfirmedDir = dir;
       this.lastSignalAlertTimeMs = now;
+      this.lastConfirmedAtByDir[dir] = now;
 
       const isBull = dir === 'BULLISH_BIAS';
       this.sound.play(isBull ? 'ENTRY' : 'STOPLOSS');
