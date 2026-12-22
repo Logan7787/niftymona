@@ -159,7 +159,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
     );
   }
 
-  const getActionBadge = (action: string) => {
+  const getActionBadge = (action: string, moneyness?: string) => {
     switch (action) {
       case 'STRONG_BUY':
         return (
@@ -182,7 +182,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
       case 'AVOID':
         return (
           <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 flex items-center gap-1">
-            <ShieldAlert className="h-3 w-3" /> AVOID (OTM / RISK)
+            <ShieldAlert className="h-3 w-3" /> {moneyness === 'OTM' ? 'AVOID (OTM / RISK)' : 'AVOID (LOCKED)'}
           </span>
         );
       default:
@@ -921,7 +921,7 @@ export const OptionPrediction: React.FC<OptionPredictionProps> = ({
 
                     {/* Prediction Badge */}
                     <td className="py-2.5 px-3">
-                      {getActionBadge(pred.action)}
+                      {getActionBadge(pred.action, pred.moneyness)}
                     </td>
 
                     {/* Win Probability Bar */}

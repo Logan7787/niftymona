@@ -209,7 +209,7 @@ export class PredictionEngine {
     if (chain) {
       const atmRow = chain.rows.find(r => r.strike === underlying.atmStrike);
       const straddle = (atmRow?.ce?.ltp ?? 0) + (atmRow?.pe?.ltp ?? 0);
-      const impliedMove = Math.max(110, Math.round(straddle > 0 ? straddle * 0.85 : spot * 0.008));
+      const impliedMove = Math.max(Math.round(spot * 0.0075), Math.round(straddle > 0 ? straddle * 0.85 : spot * 0.008));
       const dayHighRef = Math.max(underlying.high || spot, indicators?.dayHigh || spot);
       const dayLowRef = Math.min(underlying.low || spot, indicators?.dayLow || spot);
       dailyMoveUsedPct = Math.min(150, Math.round(((dayHighRef - dayLowRef) / impliedMove) * 100));
@@ -565,7 +565,7 @@ export class PredictionEngine {
         (isCall && regime.trend15m === 'BEARISH') ||
         (!isCall && regime.trend15m === 'BULLISH');
       const isExtremeStretch = regime.ema9StretchAtr > 2.75;
-      const isExtremeDailyRange = regime.dailyMoveUsedPct >= 115;
+      const isExtremeDailyRange = regime.dailyMoveUsedPct >= 125 && regime.ema9StretchAtr > 1.5;
 
       if (isExtremeStretch) {
         action = 'NEUTRAL';
